@@ -29,3 +29,6 @@ keystore.properties
 # Python
 __pycache__/
 *.pyc
+
+# graphify
+graphify-out/
