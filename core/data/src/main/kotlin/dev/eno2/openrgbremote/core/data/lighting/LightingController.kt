@@ -31,6 +31,10 @@ class LightingController(
 
     private val sessions = ConcurrentHashMap<Long, Session>()
 
+    private companion object {
+        const val MAX_MODE_COLORS = 0xFFFFL
+    }
+
     override suspend fun setColor(targets: List<ColorTarget>, rgb: Int, preview: Boolean): Int {
         var reached = 0
         for ((serverId, group) in targets.groupBy { it.key.serverId }) {
@@ -67,7 +71,8 @@ class LightingController(
             // flash, so it is never done for preview frames.
             if (preview || target is ColorTarget.Led) return false
             val mode = device.activeMode?.takeIf { it.hasModeSpecificColor } ?: return false
-            val count = maxOf(mode.colors.size, mode.colorsMin.toInt(), 1)
+            // colorsMin is an unchecked u32 from the server; the color list has a u16 count on the wire.
+            val count = maxOf(mode.colors.size.toLong(), mode.colorsMin, 1L).coerceAtMost(MAX_MODE_COLORS).toInt()
             val updated = mode.copy(colorMode = ColorMode.MODE_SPECIFIC, colors = ColorArray.of(IntArray(count) { rgb }))
             return session.client.updateMode(device.id, device.activeModeIndex, updated)
         }
