@@ -242,4 +242,11 @@ class DeviceCodecTest {
         assertNull(DeviceCodec.decodeMatrixMap(r))
         assertEquals(0xBEEF, r.u16())
     }
+
+    @Test
+    fun `zone with a huge leds_count is rejected`() {
+        val w = LittleEndianWriter()
+        w.string16("Z").i32(1).u32(0).u32(0).u32(0x7FFFFFFFL).u16(0)
+        assertFailsWith<ProtocolException> { DeviceCodec.decodeZone(LittleEndianReader(w.toByteArray()), 0) }
+    }
 }
