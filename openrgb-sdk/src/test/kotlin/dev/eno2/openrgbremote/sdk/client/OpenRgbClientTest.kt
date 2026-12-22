@@ -9,6 +9,7 @@ import dev.eno2.openrgbremote.sdk.protocol.PacketId
 import dev.eno2.openrgbremote.sdk.protocol.Packet
 import dev.eno2.openrgbremote.sdk.transport.PacketTransport
 import dev.eno2.openrgbremote.sdk.transport.SocketTransport
+import dev.eno2.openrgbremote.sdk.transport.TransportFactory
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -215,7 +216,7 @@ class OpenRgbClientTest {
     fun `a write that blocks times out and ends the client`() = test {
         val server = server(6)
         var blockWrites = false
-        val factory = dev.eno2.openrgbremote.sdk.transport.TransportFactory { host, port, timeout ->
+        val factory = TransportFactory { host, port, timeout ->
             val real = SocketTransport.connect(host, port, timeout)
             object : PacketTransport by real {
                 override suspend fun send(packet: Packet) {
