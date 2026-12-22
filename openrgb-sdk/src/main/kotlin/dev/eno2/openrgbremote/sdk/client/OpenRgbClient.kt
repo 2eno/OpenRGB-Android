@@ -23,7 +23,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -39,6 +41,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
@@ -532,7 +536,13 @@ public class OpenRgbClient(
     private suspend fun send(packet: Packet) {
         val t = transport ?: throw OpenRgbException(ConnectionErrorReason.CONNECTION_LOST, "Not connected")
         try {
-            t.send(packet)
+            // A peer that stops reading would block the write forever; the transport closes on cancel.
+            // Shielded from caller cancellation: only the timeout may abort a write (and drop the connection).
+            withContext(NonCancellable) { withTimeout(config.requestTimeoutMillis) { t.send(packet) } }
+        } catch (e: TimeoutCancellationException) {
+            val error = ConnectionError(ConnectionErrorReason.CONNECTION_LOST, "Send timed out after ${config.requestTimeoutMillis} ms", e)
+            shutdown(error)
+            throw OpenRgbException(firstError() ?: error)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {

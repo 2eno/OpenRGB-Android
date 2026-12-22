@@ -6,6 +6,11 @@ import dev.eno2.openrgbremote.sdk.testing.closedPort
 import dev.eno2.openrgbremote.sdk.protocol.DeviceCodec
 import dev.eno2.openrgbremote.sdk.protocol.LittleEndianReader
 import dev.eno2.openrgbremote.sdk.protocol.PacketId
+import dev.eno2.openrgbremote.sdk.protocol.Packet
+import dev.eno2.openrgbremote.sdk.transport.PacketTransport
+import dev.eno2.openrgbremote.sdk.transport.SocketTransport
+import dev.eno2.openrgbremote.sdk.transport.TransportFactory
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -205,6 +210,35 @@ class OpenRgbClientTest {
         client.connect()
         server.unresponsive = true
         assertEquals(ConnectionErrorReason.CONNECTION_LOST, client.awaitClosed()?.reason)
+    }
+
+    @Test
+    fun `a write that blocks times out and ends the client`() = test {
+        val server = server(6)
+        var blockWrites = false
+        val factory = TransportFactory { host, port, timeout ->
+            val real = SocketTransport.connect(host, port, timeout)
+            object : PacketTransport by real {
+                override suspend fun send(packet: Packet) {
+                    if (blockWrites) {
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            real.close() // like StreamTransport: cancelling a stuck write closes the connection
+                        }
+                    }
+                    real.send(packet)
+                }
+            }
+        }
+        val client = OpenRgbClient("127.0.0.1", server.port, fastConfig.copy(requestTimeoutMillis = 300), factory).closeLater()
+        client.connect()
+        blockWrites = true
+        val started = System.nanoTime()
+        assertFailsWith<OpenRgbException> { client.updateLeds(100, IntArray(8)) }
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 3_000)
+        assertEquals(ConnectionErrorReason.CONNECTION_LOST, client.awaitClosed()?.reason)
+        assertFalse(client.isConnected)
     }
 
     @Test
