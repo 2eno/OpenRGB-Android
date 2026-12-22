@@ -1,0 +1,116 @@
+package dev.eno2.openrgbremote.quick
+
+import android.util.Log
+import dev.eno2.openrgbremote.core.data.connection.ConnectionKeepAlive
+import dev.eno2.openrgbremote.core.domain.model.ConnectionStatus
+import dev.eno2.openrgbremote.core.domain.model.EffectConfig
+import dev.eno2.openrgbremote.core.domain.model.Profile
+import dev.eno2.openrgbremote.core.domain.model.QuickAction
+import dev.eno2.openrgbremote.core.domain.model.Server
+import dev.eno2.openrgbremote.core.domain.repository.EffectLauncher
+import dev.eno2.openrgbremote.core.domain.repository.ProfileRepository
+import dev.eno2.openrgbremote.core.domain.testing.FakeConnectionRepository
+import dev.eno2.openrgbremote.core.domain.testing.FakeEffectController
+import dev.eno2.openrgbremote.core.domain.testing.FakeLightingRepository
+import dev.eno2.openrgbremote.core.domain.testing.FakeProfileRepository
+import dev.eno2.openrgbremote.core.domain.testing.FakeServerRepository
+import dev.eno2.openrgbremote.core.domain.usecase.ApplyProfile
+import dev.eno2.openrgbremote.core.domain.usecase.GetProfile
+import dev.eno2.openrgbremote.core.domain.usecase.ObserveServerOverviews
+import dev.eno2.openrgbremote.sdk.testing.RealDevices
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowLog
+import java.io.Closeable
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Scheduled actions have to finish within the time Android gives a broadcast receiver. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+class ScheduledRunTest {
+
+    private val connections = FakeConnectionRepository().apply {
+        devices.value = mapOf(1L to RealDevices.all().take(3))
+        statuses.value = mapOf(1L to ConnectionStatus.Offline)
+    }
+    private val lighting = FakeLightingRepository()
+    private val effects = FakeEffectController()
+    private var released = 0
+
+    /** How long loading a profile takes, to make a run exceed its budget. */
+    private var loadMillis = 0L
+    private val stored = FakeProfileRepository(listOf(Profile(1, "Desk", listOf(0xFF0000))))
+    private val profiles = object : ProfileRepository by stored {
+        override suspend fun getProfile(id: Long): Profile? {
+            delay(loadMillis)
+            return stored.getProfile(id)
+        }
+    }
+    private val launcher = object : EffectLauncher {
+        override fun start(config: EffectConfig) = effects.start(config)
+        override fun stop() = effects.stop()
+    }
+    private val runner = QuickActionRunner(
+        connections,
+        ConnectionKeepAlive { Closeable { released++ } },
+        GetProfile(profiles),
+        ApplyProfile(ObserveServerOverviews(FakeServerRepository(listOf(Server(1, "PC", "h"))), connections), lighting, launcher),
+        effects,
+        launcher,
+    )
+
+    private fun warnings() = ShadowLog.getLogs().filter { it.tag == "QuickActionRunner" && it.type == Log.WARN }.map { it.msg }
+
+    @Test
+    fun `a server connecting just before the deadline still gets the profile within the budget`() = runTest {
+        val result = async { runner.runScheduled(QuickAction.ApplyProfile(1), 9_000) }
+        advanceTimeBy(1_400)
+        connections.statuses.value = mapOf(1L to ConnectionStatus.Connecting(1))
+        advanceTimeBy(6_000)
+        connections.statuses.value = mapOf(1L to ConnectionStatus.Connected(6, null, null))
+
+        assertEquals(QuickActionResult.Applied(3), result.await())
+        assertTrue(currentTime <= 9_000, "took $currentTime ms")
+        assertEquals(emptyList(), warnings())
+    }
+
+    @Test
+    fun `the connect wait leaves room for apply and flush`() = runTest {
+        val result = async { runner.runScheduled(QuickAction.ApplyProfile(1), 9_000) }
+        advanceTimeBy(1_400)
+        connections.statuses.value = mapOf(1L to ConnectionStatus.Connecting(1))
+
+        assertEquals(QuickActionResult.NoDevices, result.await())
+        assertEquals(8_500, currentTime, "7.5 s of waiting plus 1 s flush")
+        assertTrue(warnings().single().contains("no PC"), warnings().toString())
+    }
+
+    @Test
+    fun `one server still connecting at the deadline does not hold back the others`() = runTest {
+        connections.statuses.value = mapOf(1L to ConnectionStatus.Connected(6, null, null), 2L to ConnectionStatus.Connecting(1))
+        loadMillis = 400 // apply time
+
+        assertEquals(QuickActionResult.Applied(3), runner.runScheduled(QuickAction.ApplyProfile(1), 9_000))
+        assertTrue(currentTime <= 9_000, "took $currentTime ms")
+    }
+
+    @Test
+    fun `a run that exceeds the budget is logged and has no other side effects`() = runTest {
+        connections.statuses.value = mapOf(1L to ConnectionStatus.Connected(6, null, null))
+        loadMillis = 20_000
+
+        assertNull(runner.runScheduled(QuickAction.ApplyProfile(1), 9_000))
+        assertTrue(warnings().single().contains("9000 ms"), warnings().toString())
+        assertEquals(emptyList(), effects.calls, "a timeout is not a refused foreground service")
+        assertEquals(1, released)
+    }
+}
