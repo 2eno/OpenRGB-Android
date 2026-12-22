@@ -7,6 +7,7 @@ import dev.eno2.openrgbremote.core.domain.model.DeviceKey
 import dev.eno2.openrgbremote.core.domain.model.EffectConfig
 import dev.eno2.openrgbremote.core.domain.model.EffectState
 import dev.eno2.openrgbremote.core.domain.model.RemoteDevice
+import dev.eno2.openrgbremote.core.domain.repository.LightingRepository
 import dev.eno2.openrgbremote.core.domain.testing.FakeLightingRepository
 import dev.eno2.openrgbremote.core.effects.AudioLevels
 import dev.eno2.openrgbremote.core.effects.EffectId
@@ -55,7 +56,20 @@ class EffectEngineTest {
         }
     }
 
-    private fun TestScope.engine(audio: AudioLevelSource = FakeAudio(true)) = EffectEngine(
+    /** Fails like AudioRecord.startRecording() while another app holds the microphone. */
+    private class BrokenAudio : AudioLevelSource {
+        var attempts = 0
+        override val isAvailable = true
+        override fun levels(): Flow<AudioLevels> = flow {
+            attempts++
+            throw IllegalStateException("startRecording() called on an uninitialized AudioRecord")
+        }
+    }
+
+    private fun TestScope.engine(
+        audio: AudioLevelSource = FakeAudio(true),
+        lighting: LightingRepository = this@EffectEngineTest.lighting,
+    ) = EffectEngine(
         devices = devices,
         lighting = lighting,
         keepAlive = { keepAlives++; Closeable { keepAlives-- } },
@@ -164,6 +178,56 @@ class EffectEngineTest {
         assertTrue((engine.state.value as EffectState.Running).microphoneMissing)
         assertFalse(lighting.calls.isEmpty(), "still renders (dim) so the user sees it is running")
         engine.stop()
+    }
+
+    @Test
+    fun `failing microphone is reported as unavailable and the effect keeps running`() = runTest {
+        val audio = BrokenAudio()
+        val engine = engine(audio)
+        engine.start(EffectConfig(EffectId.MUSIC))
+        advanceTimeBy(1_100)
+        assertTrue(assertIs<EffectState.Running>(engine.state.value).microphoneMissing)
+        assertEquals(1, keepAlives)
+        val before = lighting.calls.size
+        advanceTimeBy(500)
+        assertTrue(lighting.calls.size > before, "frames are still sent")
+
+        engine.start(EffectConfig(EffectId.AURORA))
+        advanceTimeBy(100)
+        assertFalse(assertIs<EffectState.Running>(engine.state.value).microphoneMissing, "only the music effect needs it")
+
+        engine.start(EffectConfig(EffectId.MUSIC))
+        advanceTimeBy(100)
+        assertEquals(2, audio.attempts, "selecting the music effect again retries the microphone")
+
+        engine.stop()
+        assertEquals(0, keepAlives)
+        assertEquals(EffectState.Idle, engine.state.value)
+    }
+
+    @Test
+    fun `failing effect stops cleanly and can be started again`() = runTest {
+        var broken = true
+        val failing = object : LightingRepository by lighting {
+            override suspend fun setFrame(key: DeviceKey, colors: IntArray): Boolean {
+                check(!broken) { "boom" }
+                return lighting.setFrame(key, colors)
+            }
+        }
+        val engine = engine(lighting = failing)
+        engine.start(EffectConfig(EffectId.RAINBOW_WAVE))
+        advanceTimeBy(100)
+        assertEquals(EffectState.Idle, engine.state.value)
+        assertEquals(0, keepAlives)
+
+        broken = false
+        engine.start(EffectConfig(EffectId.RAINBOW_WAVE))
+        advanceTimeBy(100)
+        assertIs<EffectState.Running>(engine.state.value)
+        assertEquals(1, keepAlives)
+        assertTrue(frames("Debug Keyboard") > 0)
+        engine.stop()
+        assertEquals(0, keepAlives)
     }
 
     private class MemoryStore(var stored: Map<EffectId, EffectParams> = emptyMap()) : EffectParamsStore {

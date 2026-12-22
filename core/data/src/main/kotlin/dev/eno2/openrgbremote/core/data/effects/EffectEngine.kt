@@ -1,5 +1,6 @@
 package dev.eno2.openrgbremote.core.data.effects
 
+import android.util.Log
 import dev.eno2.openrgbremote.core.domain.model.DeviceKey
 import dev.eno2.openrgbremote.core.domain.model.EffectConfig
 import dev.eno2.openrgbremote.core.domain.model.EffectFrameRates
@@ -14,15 +15,18 @@ import dev.eno2.openrgbremote.core.effects.EffectParams
 import dev.eno2.openrgbremote.core.effects.EffectSpec
 import dev.eno2.openrgbremote.core.effects.LedLayout
 import dev.eno2.openrgbremote.core.effects.RenderTarget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -31,6 +35,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
@@ -54,6 +59,8 @@ interface AudioLevelSource {
  *   changes (devices appear or disappear, a zone is resized), not on each echoed frame.
  * - Starting while an effect runs updates the running loop: switching effects or moving a slider
  *   continues the animation instead of restarting it.
+ * - Failures never leave the effect job: a broken microphone counts as unavailable and the effect
+ *   goes on without audio, any other error stops the effect.
  */
 @OptIn(ExperimentalCoroutinesApi::class, kotlinx.coroutines.FlowPreview::class)
 class EffectEngine(
@@ -104,7 +111,22 @@ class EffectEngine(
         if (job?.isActive == true) return
         keepAliveHandle = keepAlive()
         _state.value = EffectState.Running(config)
-        job = scope.launch { runEffect() }
+        job = scope.launch {
+            try {
+                runEffect()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Effect failed, stopping it", e)
+                stopFailed(currentCoroutineContext().job)
+            }
+        }
+    }
+
+    /** Stops the effect unless [failed] has already been replaced by a newer run. */
+    @Synchronized
+    private fun stopFailed(failed: Job) {
+        if (job === failed) stop()
     }
 
     @Synchronized
@@ -120,6 +142,7 @@ class EffectEngine(
     override fun lastConfig(effect: EffectId): EffectConfig = remembered[effect] ?: EffectConfig(effect)
 
     private companion object {
+        const val TAG = "EffectEngine"
         const val SAVE_DELAY_MILLIS = 1_000L
     }
 
@@ -136,17 +159,28 @@ class EffectEngine(
             .map { it.coerceIn(EffectLoop.MIN_FPS, EffectLoop.MAX_FPS) }
             .stateIn(this, SharingStarted.Eagerly, EffectFrameRates.DEFAULT)
         val audioLevels = MutableStateFlow(AudioLevels.SILENCE)
+        val audioFailed = MutableStateFlow(false)
 
         launch {
             spec.map { it.effect.needsMicrophone }.distinctUntilChanged().collectLatest { needed ->
                 audioLevels.value = AudioLevels.SILENCE
-                if (needed && audio.isAvailable) audio.levels().collect { audioLevels.value = it }
+                audioFailed.value = false
+                if (needed && audio.isAvailable) {
+                    audio.levels()
+                        .catch { e ->
+                            Log.w(TAG, "Microphone failed", e)
+                            audioLevels.value = AudioLevels.SILENCE
+                            audioFailed.value = true
+                        }
+                        .collect { audioLevels.value = it }
+                }
             }
         }
         launch {
-            combine(config, loop.stats, targets) { current, stats, list ->
+            combine(config, loop.stats, targets, audioFailed) { current, stats, list, failed ->
                 current?.let {
-                    EffectState.Running(it, stats, list.size, microphoneMissing = it.effect.needsMicrophone && !audio.isAvailable)
+                    val microphoneMissing = it.effect.needsMicrophone && (failed || !audio.isAvailable)
+                    EffectState.Running(it, stats, list.size, microphoneMissing)
                 }
             }.collect { running -> if (running != null) _state.value = running }
         }

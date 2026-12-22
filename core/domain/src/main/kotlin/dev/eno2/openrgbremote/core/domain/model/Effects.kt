@@ -19,7 +19,7 @@ sealed interface EffectState {
         val stats: LoopStats = LoopStats(),
         /** Devices currently receiving frames (connected, per-LED capable, selected). */
         val deviceCount: Int = 0,
-        /** The music effect runs but the microphone permission is missing. */
+        /** The music effect runs without audio: permission missing or the microphone failed. */
         val microphoneMissing: Boolean = false,
     ) : EffectState
 }
