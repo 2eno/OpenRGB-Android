@@ -4,10 +4,8 @@ import dev.eno2.openrgbremote.sdk.protocol.Packet
 import dev.eno2.openrgbremote.sdk.protocol.PacketHeader
 import dev.eno2.openrgbremote.sdk.protocol.PacketId
 import dev.eno2.openrgbremote.sdk.protocol.ProtocolConstants
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import dev.eno2.openrgbremote.sdk.protocol.ProtocolException
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
@@ -15,11 +13,9 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.OutputStream
-import java.io.PipedInputStream
-import java.io.PipedOutputStream
+import java.io.SequenceInputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -27,7 +23,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** A [OutputStream] that silently accepts every byte. */
+/** An [OutputStream] that silently accepts every byte. */
 private class NullOutputStream : OutputStream() {
     override fun write(b: Int) {}
 }
@@ -95,48 +91,37 @@ class StreamTransportTest {
     }
 
     /**
-     * Write [data] to a connected piped stream pair.
-     *
-     * The write blocks until the reader consumes all bytes, guaranteeing the data is fully in the
-     * pipe before this function returns.  [readerReady] is counted down just before the write so
-     * the caller can ensure the reader thread has started.
+     * Build a [SequenceInputStream] from [data] followed by an empty stream.
+     * This guarantees that after [data] is exhausted the reader gets EOF,
+     * so [java.io.DataInputStream.readFully] throws [EOFException].
      */
-    private fun writeBlocking(out: PipedOutputStream, data: ByteArray, readerReady: CountDownLatch) {
-        readerReady.countDown()
-        out.write(data, 0, data.size)
-        out.flush()
-    }
+    private fun eofStream(data: ByteArray) = SequenceInputStream(
+        ByteArrayInputStream(data),
+        ByteArrayInputStream(ByteArray(0)),
+    )
 
     /**
      * Test (a) — stream that ends in the middle of a header.
      *
-     * Only 8 of 16 header bytes arrive.  `readFully` on the header throws EOFException.
+     * Only 8 of 16 header bytes arrive. `readFully` on the header throws EOFException.
      */
     @Test
     fun `truncated header throws EOFException on receive`() = runBlocking {
-        val inp = PipedInputStream()
-        val out = PipedOutputStream()
-        inp.connect(out)
-        val readerReady = CountDownLatch(1)
+        val partialHeader = buildPacketBytes(0, PacketId.ACK, 0).sliceToByteArray(0, 8)
 
-        supervisorScope {
-            // Start reader BEFORE writer so the piped-stream write does not block indefinitely.
-            val job = launch {
-                val tr = StreamTransport(inp, NullOutputStream(), {}, { true })
+        val tr = StreamTransport(
+            eofStream(partialHeader),
+            NullOutputStream(),
+            onClose = {},
+            isAlive = { true },
+        )
+
+        withTimeout(3_000) {
+            try {
                 tr.receive()
-            }
-
-            // Write partial header (8 bytes) — blocks until reader consumes, then write returns.
-            writeBlocking(out, buildPacketBytes(0, PacketId.ACK, 0).sliceToByteArray(0, 8), readerReady)
-
-            // Now inp is exhausted with only a partial header → readPacket throws EOFException
-            // which becomes a CancellationException because receive() was cancelled by timeout.
-            withTimeout(2_000) {
-                try {
-                    job.join()
-                } catch (_: CancellationException) {
-                    // expected — readPacket threw, coroutine was cancelled by outer withTimeout
-                }
+                assertTrue(false, "receive() should have thrown")
+            } catch (_: EOFException) {
+                // expected — stream ended before a full 16-byte header arrived
             }
         }
     }
@@ -144,31 +129,27 @@ class StreamTransportTest {
     /**
      * Test (b) — stream that ends in the middle of a payload.
      *
-     * Header declares 4 bytes payload, but only 2 are available.  `readFully` on the payload
+     * Header declares 4 bytes payload, but only 2 are available. `readFully` on the payload
      * throws EOFException.
      */
     @Test
     fun `truncated payload throws EOFException on receive`() = runBlocking {
-        val inp = PipedInputStream()
-        val out = PipedOutputStream()
-        inp.connect(out)
-        val readerReady = CountDownLatch(1)
+        // 16-byte header + 2 payload bytes (declared 4 in header)
+        val partial = buildPacketBytes(0, PacketId.ACK, 4).sliceToByteArray(0, 18)
 
-        supervisorScope {
-            val job = launch {
-                val tr = StreamTransport(inp, NullOutputStream(), {}, { true })
+        val tr = StreamTransport(
+            eofStream(partial),
+            NullOutputStream(),
+            onClose = {},
+            isAlive = { true },
+        )
+
+        withTimeout(3_000) {
+            try {
                 tr.receive()
-            }
-
-            // 16-byte header + 2 payload bytes (declared 4)
-            writeBlocking(out, buildPacketBytes(0, PacketId.ACK, 4).sliceToByteArray(0, 18), readerReady)
-
-            withTimeout(2_000) {
-                try {
-                    job.join()
-                } catch (_: CancellationException) {
-                    // expected
-                }
+                assertTrue(false, "receive() should have thrown")
+            } catch (_: EOFException) {
+                // expected — stream ended before the declared payload arrived
             }
         }
     }
@@ -181,29 +162,40 @@ class StreamTransportTest {
      */
     @Test
     fun `oversized payload above 8 MiB cap is rejected before allocation`() = runBlocking {
-        val oversizedHeader =
-            buildPacketBytes(0, PacketId.ACK, ProtocolConstants.MAX_PACKET_SIZE + 1)
-        val inp = PipedInputStream()
-        val out = PipedOutputStream()
-        inp.connect(out)
-        val readerReady = CountDownLatch(1)
+        // craftHeader writes only the 16-byte header, avoiding an 8 MiB allocation
+        val raw = craftHeader(0, PacketId.ACK, ProtocolConstants.MAX_PACKET_SIZE + 1)
 
-        supervisorScope {
-            val job = launch {
-                val tr = StreamTransport(inp, NullOutputStream(), {}, { true })
+        val tr = StreamTransport(
+            eofStream(raw),
+            NullOutputStream(),
+            onClose = {},
+            isAlive = { true },
+        )
+
+        withTimeout(3_000) {
+            try {
                 tr.receive()
-            }
-
-            writeBlocking(out, oversizedHeader, readerReady)
-
-            withTimeout(2_000) {
-                try {
-                    job.join()
-                } catch (_: CancellationException) {
-                    // expected — decode threw ProtocolException
-                }
+                assertTrue(false, "receive() should have thrown ProtocolException")
+            } catch (_: ProtocolException) {
+                // expected — decode rejected payload size exceeding MAX_PACKET_SIZE
             }
         }
+    }
+
+    /**
+     * Build a raw 16-byte header with given (deviceId, packetId, payloadSize) without allocating
+     * any payload buffer.
+     */
+    private fun craftHeader(deviceId: Int, packetId: Int, payloadSize: Int): ByteArray {
+        val out = ByteArrayOutputStream(16)
+        val stream = java.io.DataOutputStream(out)
+        // Write magic "ORGB"
+        for (i in 0..3) stream.writeByte(ProtocolConstants.MAGIC[i].toInt())
+        stream.writeInt(deviceId)
+        stream.writeInt(packetId)
+        stream.writeInt(payloadSize)
+        stream.flush()
+        return out.toByteArray()
     }
 
     /**
@@ -214,34 +206,29 @@ class StreamTransportTest {
      */
     @Test
     fun `wrong magic value throws ProtocolException on receive`() = runBlocking {
-        // Construct a header with "XXXX" instead of "ORGB"
         val validHeader = PacketHeader(0, PacketId.ACK, 0).encode()
         val badHeader = ByteArray(16).apply {
             this[0] = 'X'.code.toByte()
             this[1] = 'X'.code.toByte()
             this[2] = 'X'.code.toByte()
             this[3] = 'X'.code.toByte()
-            validHeader.copyInto(this, 4)
+            // Copy remaining 12 bytes of the valid header (offset 4..16) into position 4
+            validHeader.copyInto(this, 4, 4, 16)
         }
-        val inp = PipedInputStream()
-        val out = PipedOutputStream()
-        inp.connect(out)
-        val readerReady = CountDownLatch(1)
 
-        supervisorScope {
-            val job = launch {
-                val tr = StreamTransport(inp, NullOutputStream(), {}, { true })
+        val tr = StreamTransport(
+            eofStream(badHeader),
+            NullOutputStream(),
+            onClose = {},
+            isAlive = { true },
+        )
+
+        withTimeout(3_000) {
+            try {
                 tr.receive()
-            }
-
-            writeBlocking(out, badHeader, readerReady)
-
-            withTimeout(2_000) {
-                try {
-                    job.join()
-                } catch (_: CancellationException) {
-                    // expected — decode threw ProtocolException
-                }
+                assertTrue(false, "receive() should have thrown ProtocolException")
+            } catch (_: ProtocolException) {
+                // expected — decode rejected wrong magic value
             }
         }
     }
@@ -269,5 +256,34 @@ class StreamTransportTest {
         tr.close() // second call — must not throw, onClose must not be called again
         assertEquals(1, closeCount, "onClose still called exactly once after second close")
         assertFalse(tr.isOpen, "transport still closed after second close")
+    }
+
+    /**
+     * Helper: assert that [assertNotNull] on the result of [withTimeoutOrNull] succeeds,
+     * meaning the transport delivered a complete packet within the timeout.
+     */
+    private suspend fun receiveWithTimeout(tr: StreamTransport, ms: Long): Packet =
+        withTimeout(ms) { tr.receive() }
+
+    /**
+     * Sanity check: a complete valid packet round-trips through the transport without error.
+     */
+    @Test
+    fun `valid packet round-trips`() = runBlocking {
+        val payload = byteArrayOf(1, 2, 3, 4)
+        val pkt = Packet(42, PacketId.ACK, payload)
+        val bytes = pkt.encode()
+
+        val tr = StreamTransport(
+            eofStream(bytes),
+            NullOutputStream(),
+            onClose = {},
+            isAlive = { true },
+        )
+
+        val received = receiveWithTimeout(tr, 3_000)
+        assertEquals(42, received.deviceId)
+        assertEquals(PacketId.ACK, received.packetId)
+        assertEquals(payload.contentToString(), received.payload.contentToString())
     }
 }
