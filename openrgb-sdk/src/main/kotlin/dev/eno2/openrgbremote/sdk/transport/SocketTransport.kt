@@ -42,10 +42,21 @@ public open class StreamTransport(
     override suspend fun send(packet: Packet) {
         val bytes = packet.encode()
         writeLock.withLock {
-            withContext(Dispatchers.IO) {
-                if (!isOpen) throw IOException("Connection closed")
-                output.write(bytes)
-                output.flush()
+            // Like receive(): a blocking write ignores cancellation, so a cancel (e.g. a send
+            // timeout) closes the connection to unblock the writer thread.
+            suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation { close() }
+                ioExecutor.execute {
+                    val result = runCatching {
+                        if (!isOpen) throw IOException("Connection closed")
+                        output.write(bytes)
+                        output.flush()
+                    }
+                    result.fold(
+                        onSuccess = { cont.resume(Unit) },
+                        onFailure = { if (cont.isActive) cont.resumeWithException(it) },
+                    )
+                }
             }
         }
     }
