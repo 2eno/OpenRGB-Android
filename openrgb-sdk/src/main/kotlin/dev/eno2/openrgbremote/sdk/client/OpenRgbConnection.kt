@@ -8,16 +8,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
@@ -83,6 +84,7 @@ public class OpenRgbConnection(
 ) {
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     private val _client = MutableStateFlow<OpenRgbClient?>(null)
+    private val _devices = MutableStateFlow<List<OpenRgbDevice>>(emptyList())
     private val retryNow = Channel<Unit>(Channel.CONFLATED)
     private var job: Job? = null
 
@@ -91,9 +93,7 @@ public class OpenRgbConnection(
     /** The connected client, null while disconnected. */
     public val client: StateFlow<OpenRgbClient?> = _client.asStateFlow()
 
-    public val devices: StateFlow<List<OpenRgbDevice>> = _client
-        .flatMapLatest { it?.devices ?: flowOf(emptyList()) }
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+    public val devices: StateFlow<List<OpenRgbDevice>> = _devices.asStateFlow()
 
     public val events: Flow<ClientEvent> = _client.flatMapLatest { it?.events ?: emptyFlow() }
 
@@ -104,7 +104,13 @@ public class OpenRgbConnection(
         // a moment. A restart requested in that window must not be ignored.
         if (job?.isActive == true && _state.value !is ConnectionState.Failed) return
         job?.cancel()
-        job = scope.launch { runLoop() }
+        job = scope.launch {
+            val feed = launch { feedDevices() }
+            runLoop()
+            // Gave up: end the feed too, or it would keep the job alive.
+            feed.cancelAndJoin()
+            publishDevices(emptyList())
+        }
     }
 
     /** Skips the current backoff delay (e.g. user tapped "retry" or the network came back). */
@@ -121,10 +127,24 @@ public class OpenRgbConnection(
         synchronized(this) {
             job?.cancel()
             job = null
+            _devices.value = emptyList()
         }
         _client.value?.close()
         _client.value = null
         _state.value = ConnectionState.Idle
+    }
+
+    private suspend fun feedDevices() {
+        _client.flatMapLatest { it?.devices ?: flowOf(emptyList()) }.collect { publishDevices(it) }
+    }
+
+    /** Writes [devices] unless the calling job was cancelled, so a stopped loop cannot undo [stop]. */
+    private suspend fun publishDevices(list: List<OpenRgbDevice>) {
+        val context = currentCoroutineContext()
+        synchronized(this) {
+            context.ensureActive()
+            _devices.value = list
+        }
     }
 
     private suspend fun runLoop() {

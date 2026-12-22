@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
@@ -97,5 +99,40 @@ class OpenRgbConnectionTest {
         connection.retryNow()
         connection.state.first { it is ConnectionState.Connected }
         connection.stop()
+    }
+
+    @Test
+    fun `stopped connections leave no coroutine behind in the caller's scope`() = test {
+        val server = FakeOpenRgbServer(6).also { closeables += it }
+        repeat(3) {
+            val connection = OpenRgbConnection("127.0.0.1", server.port, scope, config, fastPolicy)
+            connection.start()
+            connection.devices.first { it.isNotEmpty() }
+            connection.stop()
+            assertTrue(connection.devices.value.isEmpty(), "devices cleared by stop()")
+        }
+        val children = scope.coroutineContext.job.children
+        assertTrue(children.none { it.isActive }, "active children: ${children.filter { it.isActive }.toList()}")
+        children.toList().joinAll()
+    }
+
+    @Test
+    fun `devices are populated again after stop and start`() = test {
+        val server = FakeOpenRgbServer(6).also { closeables += it }
+        val connection = OpenRgbConnection("127.0.0.1", server.port, scope, config, fastPolicy)
+        repeat(2) {
+            connection.start()
+            assertEquals(2, connection.devices.first { it.isNotEmpty() }.size)
+            connection.stop()
+            assertTrue(connection.devices.value.isEmpty())
+        }
+    }
+
+    @Test
+    fun `giving up ends all coroutines without stop`() = test {
+        val connection = OpenRgbConnection("127.0.0.1", closedPort(), scope, config, fastPolicy.copy(maxAttempts = 1))
+        connection.start()
+        connection.state.first { it is ConnectionState.Failed }
+        scope.coroutineContext.job.children.toList().joinAll()
     }
 }
