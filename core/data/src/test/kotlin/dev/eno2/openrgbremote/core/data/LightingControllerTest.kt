@@ -78,9 +78,13 @@ class LightingControllerTest {
     private val stripKey = DeviceKey(1, "Strip", "usb1", "A")
     private val ramKey = DeviceKey(1, "RAM", "smbus", "B")
 
-    private fun test(version: Int, block: suspend (LightingController, FakeOpenRgbServer) -> Unit) = runBlocking {
+    private fun test(
+        version: Int,
+        devices: List<OpenRgbDevice> = devices(),
+        block: suspend (LightingController, FakeOpenRgbServer) -> Unit,
+    ) = runBlocking {
         withTimeout(20_000) {
-            val server = FakeOpenRgbServer(version, devices()).also { fake = it }
+            val server = FakeOpenRgbServer(version, devices).also { fake = it }
             val network = object : NetworkMonitor { override val isOnline = MutableStateFlow(true) }
             val config = OpenRgbClientConfig(protocolVersionTimeoutMillis = 300, heartbeatIntervalMillis = 0)
             val manager = ConnectionManager(Servers(Server(1, "PC", "127.0.0.1", server.port)), network, scope, config)
@@ -127,6 +131,18 @@ class LightingControllerTest {
         assertEquals(1, lighting.setColor(listOf(ColorTarget.Device(ramKey)), 0x123456, preview = false))
         repeat(200) { if (server.devices[1].modes[0].colors.rgbAt(0) == 0x123456) return@test; delay(25) }
         throw AssertionError("mode color not applied")
+    }
+
+    @Test
+    fun `an oversized colors_min is clamped to the wire limit of the color list`() = test(
+        version = 5,
+        devices = devices().map { device ->
+            if (device.name == "RAM") device.copy(modes = device.modes.map { it.copy(colorsMin = 0x7FFFFFFF) }) else device
+        },
+    ) { lighting, server ->
+        assertEquals(1, lighting.setColor(listOf(ColorTarget.Device(ramKey)), 0x123456, preview = false))
+        repeat(200) { if (server.devices[1].modes[0].colors.size == 0xFFFF) return@test; delay(25) }
+        throw AssertionError("mode has ${server.devices[1].modes[0].colors.size} colors")
     }
 
     @Test
