@@ -28,7 +28,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** A [OutputStream] that silently accepts every byte. */
-private object NullOutputStream : OutputStream() {
+private class NullOutputStream : OutputStream() {
     override fun write(b: Int) {}
 }
 
