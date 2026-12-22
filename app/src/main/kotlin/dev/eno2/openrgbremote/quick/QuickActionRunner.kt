@@ -50,8 +50,14 @@ class QuickActionRunner @Inject constructor(
     /**
      * With [toggle] a favorite effect or dynamic profile that is already running is stopped instead (tiles, widget).
      * [connectDeadlineMillis] caps the whole wait for the PCs, for callers with limited time.
+     * With [staticColors] a dynamic profile paints its colors instead of starting its effect.
      */
-    suspend fun run(action: QuickAction, toggle: Boolean = false, connectDeadlineMillis: Long = Long.MAX_VALUE): QuickActionResult {
+    suspend fun run(
+        action: QuickAction,
+        toggle: Boolean = false,
+        connectDeadlineMillis: Long = Long.MAX_VALUE,
+        staticColors: Boolean = false,
+    ): QuickActionResult {
         if (toggle && isRunning(action)) {
             effects.stop()
             return QuickActionResult.EffectStopped
@@ -62,7 +68,7 @@ class QuickActionRunner @Inject constructor(
             return when (action) {
                 is QuickAction.ApplyProfile -> {
                     val profile = getProfile(action.profileId) ?: return QuickActionResult.Missing
-                    applied(applyProfile(profile))
+                    applied(applyProfile(if (staticColors) profile.copy(animation = null) else profile))
                 }
                 QuickAction.Off -> applied(applyProfile(BuiltInProfiles.all.first { it.presetKey == "off" }))
                 is QuickAction.StartEffect -> {
@@ -92,13 +98,16 @@ class QuickActionRunner @Inject constructor(
     /**
      * [run] within [budgetMillis], with the connect wait shortened so that apply and flush still fit.
      * Nobody sees a schedule fail, so failures are logged. Null if the budget ran out.
+     * Dynamic profiles are applied as static colors: an alarm may not start the effect service.
      */
     suspend fun runScheduled(action: QuickAction, budgetMillis: Long): QuickActionResult? {
         val connectDeadline = budgetMillis - APPLY_RESERVE_MILLIS - FLUSH_MILLIS
-        val result = withTimeoutOrNull(budgetMillis) { run(action, connectDeadlineMillis = connectDeadline) }
+        val result = withTimeoutOrNull(budgetMillis) { run(action, connectDeadlineMillis = connectDeadline, staticColors = true) }
         when (result) {
             null -> Log.w(TAG, "Scheduled $action did not finish within $budgetMillis ms")
             QuickActionResult.NoDevices -> Log.w(TAG, "Scheduled $action reached no PC or device")
+            QuickActionResult.NeedsForeground -> Log.w(TAG, "Scheduled $action was refused: no foreground service from the background")
+            QuickActionResult.Missing -> Log.w(TAG, "Scheduled $action points to a deleted profile")
             else -> Unit
         }
         return result

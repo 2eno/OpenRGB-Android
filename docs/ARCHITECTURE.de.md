@@ -339,9 +339,10 @@ wird kein lokaler Port geöffnet.
 * **Effekte in Profilen:** Die Geräteauswahl eines Effekts gehört nicht zum Profil; „Anwenden auf…“
   wählt die Geräte beim Anwenden. Musik-Profile gibt es nicht (Mikrofon-Berechtigung, siehe oben).
 * **Zeitpläne sind nicht exakt:** Android kann sie zum Stromsparen (Doze) um bis zu 10 Minuten
-  verzögern. Effekte und dynamische Profile können sie nicht starten: Aus einem Alarm im
-  Hintergrund darf kein Foreground-Service starten, und ein Effekt hielte das Handy die ganze
-  Nacht wach. Stattdessen „Alles aus“ oder ein statisches Profil verwenden.
+  verzögern. Effekte können sie nicht starten: Aus einem Alarm im Hintergrund darf kein
+  Foreground-Service starten, und ein Effekt hielte das Handy die ganze Nacht wach. Ein
+  eingeplantes Profil, das später dynamisch gemacht wurde, wird deshalb mit statischen Farben
+  angewendet.
 * **Widget und Kacheln** brauchen einen PC, der in etwa 8 s erreichbar ist; sonst melden sie das per
   kurzem Toast (wie auch ein gelöschtes Profil). Manche Launcher aktualisieren das Widget erst mit kurzer Verzögerung.
 * **Mehrere Clients gleichzeitig** (z. B. OpenRGB-GUI-Effekte und die App): Es gilt

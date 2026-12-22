@@ -5,6 +5,8 @@ import dev.eno2.openrgbremote.core.data.connection.ConnectionKeepAlive
 import dev.eno2.openrgbremote.core.domain.model.ConnectionStatus
 import dev.eno2.openrgbremote.core.domain.model.EffectConfig
 import dev.eno2.openrgbremote.core.domain.model.Profile
+import dev.eno2.openrgbremote.core.domain.model.ProfileAnimation
+import dev.eno2.openrgbremote.core.domain.model.ProfileRenderer
 import dev.eno2.openrgbremote.core.domain.model.QuickAction
 import dev.eno2.openrgbremote.core.domain.model.Server
 import dev.eno2.openrgbremote.core.domain.repository.EffectLauncher
@@ -17,6 +19,7 @@ import dev.eno2.openrgbremote.core.domain.testing.FakeServerRepository
 import dev.eno2.openrgbremote.core.domain.usecase.ApplyProfile
 import dev.eno2.openrgbremote.core.domain.usecase.GetProfile
 import dev.eno2.openrgbremote.core.domain.usecase.ObserveServerOverviews
+import dev.eno2.openrgbremote.core.effects.EffectId
 import dev.eno2.openrgbremote.sdk.testing.RealDevices
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -29,6 +32,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.shadows.ShadowLog
 import java.io.Closeable
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -48,7 +52,9 @@ class ScheduledRunTest {
 
     /** How long loading a profile takes, to make a run exceed its budget. */
     private var loadMillis = 0L
-    private val stored = FakeProfileRepository(listOf(Profile(1, "Desk", listOf(0xFF0000))))
+    private var refuseService = false
+    private val dynamic = Profile(2, "Waves", listOf(0xFF0000, 0x0000FF), animation = ProfileAnimation(EffectId.BREATHING))
+    private val stored = FakeProfileRepository(listOf(Profile(1, "Desk", listOf(0xFF0000)), dynamic))
     private val profiles = object : ProfileRepository by stored {
         override suspend fun getProfile(id: Long): Profile? {
             delay(loadMillis)
@@ -56,7 +62,11 @@ class ScheduledRunTest {
         }
     }
     private val launcher = object : EffectLauncher {
-        override fun start(config: EffectConfig) = effects.start(config)
+        override fun start(config: EffectConfig) {
+            effects.start(config)
+            // Like ServiceEffectLauncher: the engine starts, then Android refuses the service.
+            check(!refuseService) { "startForegroundService() not allowed" }
+        }
         override fun stop() = effects.stop()
     }
     private val runner = QuickActionRunner(
@@ -112,5 +122,34 @@ class ScheduledRunTest {
         assertTrue(warnings().single().contains("9000 ms"), warnings().toString())
         assertEquals(emptyList(), effects.calls, "a timeout is not a refused foreground service")
         assertEquals(1, released)
+    }
+
+    @Test
+    fun `a scheduled dynamic profile is applied as static colors`() = runTest {
+        connections.statuses.value = mapOf(1L to ConnectionStatus.Connected(6, null, null))
+        refuseService = true
+        val perLed = connections.devices.value.getValue(1L).first { it.directModeIndex() != null && it.ledCount > 0 }
+
+        assertEquals(QuickActionResult.Applied(3), runner.runScheduled(QuickAction.ApplyProfile(2), 9_000))
+        assertContentEquals(ProfileRenderer.renderDevice(dynamic, perLed), lighting.frames[perLed.name])
+        assertEquals(listOf("stop"), effects.calls, "no effect is started, a running one would paint over the colors")
+        assertEquals(emptyList(), warnings())
+    }
+
+    @Test
+    fun `a refused foreground service is logged`() = runTest {
+        connections.statuses.value = mapOf(1L to ConnectionStatus.Connected(6, null, null))
+        refuseService = true
+
+        assertEquals(QuickActionResult.NeedsForeground, runner.runScheduled(QuickAction.StartEffect(EffectId.BREATHING), 9_000))
+        assertTrue(warnings().single().contains("foreground"), warnings().toString())
+    }
+
+    @Test
+    fun `a missing profile is logged`() = runTest {
+        connections.statuses.value = mapOf(1L to ConnectionStatus.Connected(6, null, null))
+
+        assertEquals(QuickActionResult.Missing, runner.runScheduled(QuickAction.ApplyProfile(99), 9_000))
+        assertTrue(warnings().single().contains("deleted"), warnings().toString())
     }
 }
