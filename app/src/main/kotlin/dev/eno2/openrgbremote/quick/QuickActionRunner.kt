@@ -1,5 +1,6 @@
 package dev.eno2.openrgbremote.quick
 
+import android.util.Log
 import dev.eno2.openrgbremote.core.data.connection.ConnectionKeepAlive
 import dev.eno2.openrgbremote.core.domain.model.BuiltInProfiles
 import dev.eno2.openrgbremote.core.domain.model.ConnectionStatus
@@ -10,6 +11,7 @@ import dev.eno2.openrgbremote.core.domain.repository.EffectController
 import dev.eno2.openrgbremote.core.domain.usecase.ApplyProfile
 import dev.eno2.openrgbremote.core.domain.usecase.GetProfile
 import dev.eno2.openrgbremote.core.domain.repository.EffectLauncher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -45,15 +47,18 @@ class QuickActionRunner @Inject constructor(
     private val effects: EffectController,
     private val launcher: EffectLauncher,
 ) {
-    /** With [toggle] a favorite effect or dynamic profile that is already running is stopped instead (tiles, widget). */
-    suspend fun run(action: QuickAction, toggle: Boolean = false): QuickActionResult {
+    /**
+     * With [toggle] a favorite effect or dynamic profile that is already running is stopped instead (tiles, widget).
+     * [connectDeadlineMillis] caps the whole wait for the PCs, for callers with limited time.
+     */
+    suspend fun run(action: QuickAction, toggle: Boolean = false, connectDeadlineMillis: Long = Long.MAX_VALUE): QuickActionResult {
         if (toggle && isRunning(action)) {
             effects.stop()
             return QuickActionResult.EffectStopped
         }
         val handle = keepAlive.acquireKeepAlive()
         try {
-            if (!awaitConnections()) return QuickActionResult.NoDevices
+            if (!awaitConnections(connectDeadlineMillis)) return QuickActionResult.NoDevices
             return when (action) {
                 is QuickAction.ApplyProfile -> {
                     val profile = getProfile(action.profileId) ?: return QuickActionResult.Missing
@@ -65,6 +70,8 @@ class QuickActionRunner @Inject constructor(
                     QuickActionResult.EffectStarted
                 }
             }
+        } catch (e: CancellationException) {
+            throw e // an IllegalStateException too, but not a refused service: leave the effects alone.
         } catch (_: IllegalStateException) {
             // ForegroundServiceStartNotAllowedException (Android 12+) is an IllegalStateException;
             // it comes from effects and dynamic profiles. The engine must not run without the service.
@@ -80,6 +87,21 @@ class QuickActionRunner @Inject constructor(
                 handle.close()
             }
         }
+    }
+
+    /**
+     * [run] within [budgetMillis], with the connect wait shortened so that apply and flush still fit.
+     * Nobody sees a schedule fail, so failures are logged. Null if the budget ran out.
+     */
+    suspend fun runScheduled(action: QuickAction, budgetMillis: Long): QuickActionResult? {
+        val connectDeadline = budgetMillis - APPLY_RESERVE_MILLIS - FLUSH_MILLIS
+        val result = withTimeoutOrNull(budgetMillis) { run(action, connectDeadlineMillis = connectDeadline) }
+        when (result) {
+            null -> Log.w(TAG, "Scheduled $action did not finish within $budgetMillis ms")
+            QuickActionResult.NoDevices -> Log.w(TAG, "Scheduled $action reached no PC or device")
+            else -> Unit
+        }
+        return result
     }
 
     /** The running effect is this favorite: the effect itself, or the dynamic profile with the same settings. */
@@ -99,12 +121,14 @@ class QuickActionRunner @Inject constructor(
     private fun applied(devices: Int) = if (devices > 0) QuickActionResult.Applied(devices) else QuickActionResult.NoDevices
 
     /** True once no server is connecting any more and at least one is connected. */
-    private suspend fun awaitConnections(): Boolean {
+    private suspend fun awaitConnections(deadlineMillis: Long): Boolean {
         val statuses = connections.statuses
-        // The keep-alive takes a moment to start the connections.
-        withTimeoutOrNull(START_TIMEOUT_MILLIS) { statuses.first { map -> map.values.any { it != ConnectionStatus.Offline } } }
-            ?: return statuses.value.values.any { it is ConnectionStatus.Connected }
-        withTimeoutOrNull(CONNECT_TIMEOUT_MILLIS) { statuses.first { map -> map.values.none { it is ConnectionStatus.Connecting } } }
+        withTimeoutOrNull(deadlineMillis) {
+            // The keep-alive takes a moment to start the connections.
+            withTimeoutOrNull(START_TIMEOUT_MILLIS) { statuses.first { map -> map.values.any { it != ConnectionStatus.Offline } } }
+                ?: return@withTimeoutOrNull
+            withTimeoutOrNull(CONNECT_TIMEOUT_MILLIS) { statuses.first { map -> map.values.none { it is ConnectionStatus.Connecting } } }
+        }
         return statuses.value.values.any { it is ConnectionStatus.Connected }
     }
 
@@ -112,5 +136,9 @@ class QuickActionRunner @Inject constructor(
         const val START_TIMEOUT_MILLIS = 1_500L
         const val CONNECT_TIMEOUT_MILLIS = 7_000L
         const val FLUSH_MILLIS = 1_000L
+
+        /** Time [runScheduled] keeps free between the connect wait and the flush. */
+        const val APPLY_RESERVE_MILLIS = 500L
+        private const val TAG = "QuickActionRunner"
     }
 }

@@ -11,7 +11,6 @@ import dev.eno2.openrgbremote.core.domain.model.Schedule
 import dev.eno2.openrgbremote.feature.quick.ScheduleAlarmCanceller
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import java.time.ZonedDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -64,7 +63,7 @@ class ScheduleReceiver : BroadcastReceiver() {
                 entry.schedules().getSchedule(id)?.takeIf { it.enabled }?.let { schedule ->
                     entry.scheduleAlarms().schedule(schedule, ZonedDateTime.now().plusMinutes(1))
                     // goAsync() leaves about 10 s before Android considers the receiver hung.
-                    withTimeoutOrNull(RECEIVER_BUDGET_MILLIS) { entry.runner().run(schedule.action) }
+                    entry.runner().runScheduled(schedule.action, RECEIVER_BUDGET_MILLIS)
                 }
             } finally {
                 pending.finish()
