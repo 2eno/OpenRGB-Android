@@ -60,6 +60,9 @@ jobs:
             echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "RELEASE_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
             echo "Release APK is signed with the release key."
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "::error::RELEASE_KEYSTORE_BASE64 is not set. Refusing to build a tag release signed with the debug key."
+            exit 1
           else
             echo "::notice::No release keystore secret: the release APK is signed with the debug key."
           fi
