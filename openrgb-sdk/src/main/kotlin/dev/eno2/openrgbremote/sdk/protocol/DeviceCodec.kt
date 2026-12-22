@@ -155,12 +155,16 @@ public object DeviceCodec {
         )
     }
 
+    private const val MAX_ZONE_LEDS = 0xFFFF
+
     public fun decodeZone(reader: LittleEndianReader, protocolVersion: Int, startIndex: Int = 0): Zone {
         val name = reader.string16("zone name")
         val rawType = reader.i32("zone type")
         val ledsMin = reader.u32("leds_min")
         val ledsMax = reader.u32("leds_max")
         val ledsCount = reader.u32AsInt("leds_count")
+        // A device lists its LEDs with a u16 count, so a zone cannot have more.
+        if (ledsCount > MAX_ZONE_LEDS) throw ProtocolException("Zone leds_count $ledsCount exceeds the limit of $MAX_ZONE_LEDS")
         val matrixMap = decodeMatrixMap(reader)
 
         var segments = emptyList<Segment>()

@@ -35,6 +35,13 @@ class ResponsesTest {
     }
 
     @Test
+    fun `huge controller count in a tiny protocol 5 packet is rejected`() {
+        assertFailsWith<ProtocolException> {
+            Responses.controllerIds(Packet(0, PacketId.REQUEST_CONTROLLER_COUNT, hex("ffffff7f")), 5)
+        }
+    }
+
+    @Test
     fun `signal update with device description`() {
         val deviceData = Fixtures.bytes("v6_device2.bin")
         // SIGNALUPDATE = data_size + reason + device data without its own data_size field.

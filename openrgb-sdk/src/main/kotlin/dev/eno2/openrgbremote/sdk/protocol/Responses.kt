@@ -23,6 +23,9 @@ public sealed interface SignalUpdate {
 /** Decoders for server-to-client packets other than controller data (see [DeviceCodec]). */
 public object Responses {
 
+    /** Upper bound for a controller count that is not backed by payload bytes (protocol < 6). */
+    private const val MAX_CONTROLLERS = 1024
+
     /** `REQUEST_PROTOCOL_VERSION` reply: one `unsigned int`. */
     public fun protocolVersion(packet: Packet): Int {
         expect(packet, PacketId.REQUEST_PROTOCOL_VERSION)
@@ -39,6 +42,8 @@ public object Responses {
         val reader = packet.reader()
         val count = reader.u32AsInt("controller count")
         if (!ProtocolFeatures.hasUniqueIds(protocolVersion)) {
+            // The payload says nothing about the count here, so bound it before allocating.
+            if (count > MAX_CONTROLLERS) throw ProtocolException("Controller count $count exceeds the limit of $MAX_CONTROLLERS")
             return List(count) { it }
         }
         val expectedSize = 4L + count.toLong() * 4L
