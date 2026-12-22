@@ -77,6 +77,9 @@ class FakeLightingRepository : LightingRepository {
     val calls = mutableListOf<String>()
     var reachable = 1
 
+    /** Result of [setMode] and [saveMode]; false simulates an unreachable device. */
+    var modeSucceeds = true
+
     override suspend fun setColor(targets: List<ColorTarget>, rgb: Int, preview: Boolean): Int {
         calls += "color %06X %s %s".format(rgb, if (preview) "preview" else "final", targets.joinToString(",") { t ->
             when (t) {
@@ -98,12 +101,12 @@ class FakeLightingRepository : LightingRepository {
 
     override suspend fun setMode(key: DeviceKey, modeIndex: Int, mode: DeviceMode): Boolean {
         calls += "mode ${key.name} $modeIndex ${mode.name} speed=${mode.speed} brightness=${mode.brightness} dir=${mode.direction} colors=${mode.colors.size}"
-        return true
+        return modeSucceeds
     }
 
     override suspend fun saveMode(key: DeviceKey, modeIndex: Int, mode: DeviceMode): Boolean {
         calls += "save ${key.name} $modeIndex"
-        return true
+        return modeSucceeds
     }
 }
 
