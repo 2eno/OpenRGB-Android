@@ -162,6 +162,7 @@
     <string name="effect_mic_text">The music effect listens through the microphone and measures how loud the bass, mids and highs are. The audio is analyzed on this phone only; it is neither recorded nor sent anywhere.</string>
     <string name="effect_mic_allow">Allow microphone</string>
     <string name="effect_mic_denied">Without microphone access the music effect stays dark. You can allow it in the system settings.</string>
+    <string name="effect_mic_refused">Microphone not available in the background. Open the app and start the music effect again.</string>
     <string name="effect_mic_open_settings">Open settings</string>
     <string name="effect_mic_limit">Android does not let apps listen to what other apps play, so hold the phone near the speakers.</string>
     <string name="settings_section_effects">Effects</string>
