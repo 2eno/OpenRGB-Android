@@ -15,7 +15,7 @@ class DataStoreQuickActionRepository @Inject constructor(
     private val dataStore: DataStore<Preferences>,
 ) : QuickActionRepository {
 
-    override fun observeSlots(): Flow<List<QuickAction?>> = dataStore.data
+    override fun observeSlots(): Flow<List<QuickAction?>> = dataStore.dataOrEmpty
         .map { prefs -> List(QuickAction.SLOTS) { QuickAction.decode(prefs[key(it)]) } }
         .distinctUntilChanged()
 

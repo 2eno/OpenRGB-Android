@@ -17,7 +17,7 @@ class DataStoreSettingsRepository @Inject constructor(
     private val dataStore: DataStore<Preferences>,
 ) : SettingsRepository {
 
-    override val settings: Flow<AppSettings> = dataStore.data.map { prefs ->
+    override val settings: Flow<AppSettings> = dataStore.dataOrEmpty.map { prefs ->
         AppSettings(
             onboardingCompleted = prefs[ONBOARDING_COMPLETED] ?: false,
             securityNoticeAccepted = prefs[SECURITY_NOTICE_ACCEPTED] ?: false,

@@ -19,7 +19,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Before
@@ -27,6 +29,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
@@ -172,5 +175,39 @@ class DataStoreRepositoriesTest {
             withTimeout(5_000) { emissions.receive() },
         )
         job.cancel()
+    }
+
+    // --- unreadable storage ---
+
+    @Test
+    fun `corrupt settings file is reset to defaults and can be written again`() = runTest {
+        val file = File(tmp.root, "corrupt.preferences_pb").apply { writeBytes(ByteArray(64) { 0xFF.toByte() }) }
+        val corrupt = settingsDataStore(scope) { file }
+        val repository = DataStoreSettingsRepository(corrupt)
+
+        assertEquals(AppSettings(), repository.settings.first())
+        assertEquals(List(QuickAction.SLOTS) { null }, DataStoreQuickActionRepository(corrupt).observeSlots().first())
+
+        repository.setOnboardingCompleted(true)
+        assertEquals(AppSettings(onboardingCompleted = true), repository.settings.first())
+    }
+
+    @Test
+    fun `read errors yield default settings and empty quick action slots`() = runTest {
+        val unreadable = failingStore(IOException("disk gone"))
+        assertEquals(AppSettings(), DataStoreSettingsRepository(unreadable).settings.first())
+        assertEquals(List(QuickAction.SLOTS) { null }, DataStoreQuickActionRepository(unreadable).observeSlots().first())
+    }
+
+    @Test
+    fun `errors other than IOException are not swallowed`() = runTest {
+        val broken = failingStore(IllegalStateException("bug"))
+        assertFailsWith<IllegalStateException> { DataStoreSettingsRepository(broken).settings.first() }
+        assertFailsWith<IllegalStateException> { DataStoreQuickActionRepository(broken).observeSlots().first() }
+    }
+
+    private fun failingStore(error: Exception) = object : DataStore<Preferences> {
+        override val data: Flow<Preferences> = flow { throw error }
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences = throw error
     }
 }

@@ -3,7 +3,6 @@ package dev.eno2.openrgbremote.core.data.di
 import android.content.Context
 import android.os.Build
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.room.Room
@@ -61,6 +60,7 @@ import dev.eno2.openrgbremote.core.data.discovery.LocalNetworkProvider
 import dev.eno2.openrgbremote.core.data.discovery.NetworkScanRepository
 import dev.eno2.openrgbremote.core.data.repository.RoomServerRepository
 import dev.eno2.openrgbremote.core.data.settings.DataStoreSettingsRepository
+import dev.eno2.openrgbremote.core.data.settings.settingsDataStore
 import dev.eno2.openrgbremote.core.domain.repository.ConnectionRepository
 import dev.eno2.openrgbremote.core.domain.repository.DiscoveryRepository
 import dev.eno2.openrgbremote.core.domain.repository.ServerRepository
@@ -162,7 +162,7 @@ object DataModule {
     @Provides
     @Singleton
     fun dataStore(@ApplicationContext context: Context): DataStore<Preferences> =
-        PreferenceDataStoreFactory.create { context.preferencesDataStoreFile("settings") }
+        settingsDataStore { context.preferencesDataStoreFile("settings") }
 
     @Provides
     fun clientConfig(): OpenRgbClientConfig = OpenRgbClientConfig(
