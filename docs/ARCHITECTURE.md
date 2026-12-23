@@ -333,7 +333,8 @@ OpenRGB can stay bound to 127.0.0.1 (its default in 1.0). No local port is opene
 * **Schedules are not exact:** Android may delay them by up to 10 minutes to save power (Doze).
   They cannot start effects: a foreground service may not be started from an alarm in the
   background, and an effect would keep the phone awake all night. A scheduled profile that was
-  made dynamic later is therefore applied as static colors.
+  made dynamic later is therefore applied as static colors; for the rainbow, which has no palette,
+  these are taken from one frame of the effect.
 * **Widget and tiles** need the PC to be reachable within about 8 s; otherwise they report it in a
   short toast (as they do for a deleted profile). Some launchers only refresh the widget after a short delay.
 * **Multiple clients at the same time** (e.g. OpenRGB GUI effects and the app): “last writer

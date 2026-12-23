@@ -139,6 +139,21 @@ object ProfileRenderer {
     }
 
     /**
+     * [profile] as a static one, for callers that may not start effects. Effects that use a palette
+     * keep the profile's colors and layout. The others (the rainbow) store no meaningful colors, so
+     * those are sampled from a still frame of the effect.
+     */
+    fun still(profile: Profile): Profile {
+        val animation = profile.animation ?: return profile
+        if (animation.effect.usesColors) return profile.copy(animation = null)
+        val frame = IntArray(Profile.MAX_COLORS)
+        // Full brightness: the static profile dims the colors itself.
+        val params = profile.effectParams().copy(brightness = 1f)
+        EffectRenderer.render(animation.effect, PREVIEW_TIME, LedLayout.linear(frame.size), params, AudioLevels.SILENCE, frame)
+        return profile.copy(colors = frame.toList(), layout = ColorLayout.GRADIENT, animation = null)
+    }
+
+    /**
      * [samples] colors for a preview strip. Dynamic profiles show one representative frame of
      * their effect, rendered by the same code that drives the devices.
      */

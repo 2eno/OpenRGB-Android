@@ -342,7 +342,7 @@ wird kein lokaler Port geöffnet.
   verzögern. Effekte können sie nicht starten: Aus einem Alarm im Hintergrund darf kein
   Foreground-Service starten, und ein Effekt hielte das Handy die ganze Nacht wach. Ein
   eingeplantes Profil, das später dynamisch gemacht wurde, wird deshalb mit statischen Farben
-  angewendet.
+  angewendet; beim Regenbogen, der keine Palette hat, stammen sie aus einem Bild des Effekts.
 * **Widget und Kacheln** brauchen einen PC, der in etwa 8 s erreichbar ist; sonst melden sie das per
   kurzem Toast (wie auch ein gelöschtes Profil). Manche Launcher aktualisieren das Widget erst mit kurzer Verzögerung.
 * **Mehrere Clients gleichzeitig** (z. B. OpenRGB-GUI-Effekte und die App): Es gilt

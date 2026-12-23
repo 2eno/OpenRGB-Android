@@ -5,6 +5,7 @@ import dev.eno2.openrgbremote.core.data.connection.ConnectionKeepAlive
 import dev.eno2.openrgbremote.core.domain.model.BuiltInProfiles
 import dev.eno2.openrgbremote.core.domain.model.ConnectionStatus
 import dev.eno2.openrgbremote.core.domain.model.EffectState
+import dev.eno2.openrgbremote.core.domain.model.ProfileRenderer
 import dev.eno2.openrgbremote.core.domain.model.QuickAction
 import dev.eno2.openrgbremote.core.domain.repository.ConnectionRepository
 import dev.eno2.openrgbremote.core.domain.repository.EffectController
@@ -68,7 +69,7 @@ class QuickActionRunner @Inject constructor(
             return when (action) {
                 is QuickAction.ApplyProfile -> {
                     val profile = getProfile(action.profileId) ?: return QuickActionResult.Missing
-                    applied(applyProfile(if (staticColors) profile.copy(animation = null) else profile))
+                    applied(applyProfile(if (staticColors) ProfileRenderer.still(profile) else profile))
                 }
                 QuickAction.Off -> applied(applyProfile(BuiltInProfiles.all.first { it.presetKey == "off" }))
                 is QuickAction.StartEffect -> {
