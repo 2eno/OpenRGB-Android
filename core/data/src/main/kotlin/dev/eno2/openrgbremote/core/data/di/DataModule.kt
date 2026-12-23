@@ -44,6 +44,7 @@ import dev.eno2.openrgbremote.core.data.profile.JsonProfileCodec
 import dev.eno2.openrgbremote.core.data.profile.RoomProfileRepository
 import dev.eno2.openrgbremote.core.domain.repository.ProfileCodec
 import dev.eno2.openrgbremote.core.domain.repository.ProfileRepository
+import dev.eno2.openrgbremote.core.domain.usecase.DeleteServer
 import dev.eno2.openrgbremote.core.domain.usecase.ApplyProfile
 import dev.eno2.openrgbremote.core.domain.usecase.DuplicateProfile
 import dev.eno2.openrgbremote.core.domain.usecase.DeleteProfile
@@ -205,6 +206,7 @@ object DataModule {
 
     @Provides fun validateServerInput() = ValidateServerInput()
     @Provides fun saveServer(servers: ServerRepository, validate: ValidateServerInput) = SaveServer(servers, validate)
+    @Provides fun deleteServer(servers: ServerRepository, credentials: SshCredentialRepository) = DeleteServer(servers, credentials)
     @Provides fun observeServerOverviews(servers: ServerRepository, connections: ConnectionRepository) =
         ObserveServerOverviews(servers, connections)
     @Provides fun observeDevice(overviews: ObserveServerOverviews) = ObserveDevice(overviews)

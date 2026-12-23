@@ -9,6 +9,8 @@ import dev.eno2.openrgbremote.core.domain.testing.FakeEffectController
 import dev.eno2.openrgbremote.core.domain.testing.FakeLightingRepository
 import dev.eno2.openrgbremote.core.domain.testing.FakeProfileRepository
 import dev.eno2.openrgbremote.core.domain.testing.FakeServerRepository
+import dev.eno2.openrgbremote.core.domain.testing.FakeSshCredentials
+import dev.eno2.openrgbremote.core.domain.usecase.DeleteServer
 import dev.eno2.openrgbremote.core.domain.usecase.ObserveDevice
 import dev.eno2.openrgbremote.core.domain.usecase.ObserveServerOverviews
 import dev.eno2.openrgbremote.core.domain.usecase.SaveProfile
@@ -39,6 +41,7 @@ class ScreenViewModelsTest {
     private val keyboardKey = DeviceKey.of(1, keyboard)
     private val servers = FakeServerRepository(listOf(Server(1, "PC", "h")))
     private val connections = FakeConnectionRepository()
+    private val credentials = FakeSshCredentials()
     private val lighting = FakeLightingRepository()
     private val effects = FakeEffectController()
     private val overviews = ObserveServerOverviews(servers, connections)
@@ -57,7 +60,7 @@ class ScreenViewModelsTest {
     }
 
     private fun TestScope.serversVm(): ServersViewModel {
-        val vm = ServersViewModel(overviews, servers, connections)
+        val vm = ServersViewModel(overviews, servers, connections, DeleteServer(servers, credentials))
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.state.collect {} }
         return vm
     }
@@ -160,7 +163,9 @@ class ScreenViewModelsTest {
         vm.connect(1)
         vm.disconnect(1)
         assertEquals(listOf("connect 1", "disconnect 1", "connect 1", "disconnect 1"), connections.calls)
+        credentials.setPassword(1, "secret")
         vm.delete(1)
+        assertNull(credentials.password(1))
         assertEquals(emptyList(), servers.servers.value)
         assertEquals(emptyList(), vm.state.value)
     }

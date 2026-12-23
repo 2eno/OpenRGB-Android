@@ -7,6 +7,7 @@ import dev.eno2.openrgbremote.core.domain.model.Server
 import dev.eno2.openrgbremote.core.domain.model.ServerOverview
 import dev.eno2.openrgbremote.core.domain.repository.ConnectionRepository
 import dev.eno2.openrgbremote.core.domain.repository.ServerRepository
+import dev.eno2.openrgbremote.core.domain.usecase.DeleteServer
 import dev.eno2.openrgbremote.core.domain.usecase.ObserveServerOverviews
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +20,7 @@ class ServersViewModel @Inject constructor(
     observeServerOverviews: ObserveServerOverviews,
     private val servers: ServerRepository,
     private val connections: ConnectionRepository,
+    private val deleteServer: DeleteServer,
 ) : ViewModel() {
 
     val state: StateFlow<List<ServerOverview>?> = observeServerOverviews()
@@ -36,6 +38,6 @@ class ServersViewModel @Inject constructor(
     fun disconnect(id: Long) = connections.disconnect(id)
 
     fun delete(id: Long) {
-        viewModelScope.launch { servers.delete(id) }
+        viewModelScope.launch { deleteServer(id) }
     }
 }
