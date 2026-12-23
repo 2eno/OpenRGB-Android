@@ -44,6 +44,13 @@
             </intent-filter>
         </activity>
 
+        <!-- MainActivity is exported as the launcher. It runs actions only for intents addressed
+             to this alias, which other apps cannot start. -->
+        <activity-alias
+            android:name=".RunActionAlias"
+            android:exported="false"
+            android:targetActivity=".MainActivity" />
+
         <service
             android:name=".service.EffectService"
             android:exported="false"
