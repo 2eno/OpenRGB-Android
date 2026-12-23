@@ -11,6 +11,8 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -56,8 +58,8 @@ class EffectService : Service() {
         // Always enter the foreground first: a service started with startForegroundService()
         // must do so even if it stops right away.
         val running = effects.state.value as? EffectState.Running
-        enterForeground(running)
-        if (running == null) {
+        val entered = enterForeground(running)
+        if (running == null || !entered) {
             finish()
             return START_NOT_STICKY
         }
@@ -89,7 +91,8 @@ class EffectService : Service() {
         state.config.effect.needsMicrophone &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun enterForeground(state: EffectState.Running?) {
+    /** False if Android refused the microphone type; the effect is stopped then. */
+    private fun enterForeground(state: EffectState.Running?): Boolean {
         ensureChannel(this)
         var type = 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -100,7 +103,21 @@ class EffectService : Service() {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(state), type)
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(state), type)
+        } catch (e: SecurityException) {
+            // Android 14+ only allows the microphone type while the app counts as "in use": not
+            // necessarily the case for starts from tiles or schedules.
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || type and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE == 0) throw e
+            Log.w(TAG, "Microphone foreground service refused, stopping the effect", e)
+            // A service started with startForegroundService() must still enter the foreground.
+            val fallback = type and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(state), fallback)
+            effects.stop()
+            Toast.makeText(this, R.string.effect_mic_refused, Toast.LENGTH_LONG).show()
+            return false
+        }
+        return true
     }
 
     private fun notification(state: EffectState.Running?): android.app.Notification {
@@ -129,6 +146,7 @@ class EffectService : Service() {
     companion object {
         private const val CHANNEL_ID = "effects"
         private const val NOTIFICATION_ID = 6742
+        private const val TAG = "EffectService"
         const val ACTION_STOP = "dev.eno2.openrgbremote.action.STOP_EFFECT"
 
         fun ensureChannel(context: Context) {

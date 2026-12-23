@@ -161,6 +161,7 @@
     <string name="effect_mic_text">Der Musik-Effekt hört über das Mikrofon und misst, wie laut Bässe, Mitten und Höhen sind. Der Ton wird nur auf diesem Handy ausgewertet, weder aufgezeichnet noch irgendwohin gesendet.</string>
     <string name="effect_mic_allow">Mikrofon erlauben</string>
     <string name="effect_mic_denied">Ohne Mikrofonzugriff bleibt der Musik-Effekt dunkel. Du kannst ihn in den Systemeinstellungen erlauben.</string>
+    <string name="effect_mic_refused">Mikrofon im Hintergrund nicht verfügbar. Öffne die App und starte den Musik-Effekt erneut.</string>
     <string name="effect_mic_open_settings">Einstellungen öffnen</string>
     <string name="effect_mic_limit">Android lässt Apps nicht mithören, was andere Apps abspielen. Halte das Handy daher in die Nähe der Lautsprecher.</string>
     <string name="settings_section_effects">Effekte</string>
