@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Only the paths included below are backed up: saved PCs (Room database) and settings (DataStore).
+  They hold no secrets.
+  Jump host passwords and the app's private key are stored by KeystoreSecretStore as
+  Keystore-bound ciphertext in shared_prefs/ssh_secrets.xml (domain "sharedpref"). That path is
+  deliberately not included (the Keystore key does not move, so a restored copy would be useless).
+  If the sharedpref or root domain is ever included, add an <exclude> for that file
+  (guarded by BackupRulesTest; keep in sync with KeystoreSecretStore.PREFS).
+-->
 <full-backup-content>
     <include domain="database" path="." />
     <include domain="file" path="datastore/" />
