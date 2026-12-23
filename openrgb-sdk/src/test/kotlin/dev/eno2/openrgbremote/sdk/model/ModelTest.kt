@@ -53,6 +53,14 @@ class ModelTest {
     }
 
     @Test
+    fun `hex parsing rejects signed values`() {
+        assertNull(RgbColor.parseHex("-FFFFF"))
+        assertNull(RgbColor.parseHex("+12345"))
+        assertNull(RgbColor.parseHex("#-12"))
+        assertNull(RgbColor.parseHex("+ff"))
+    }
+
+    @Test
     fun `color arrays compare by content and are immutable`() {
         val source = intArrayOf(1, 2, 3)
         val a = ColorArray.of(source)

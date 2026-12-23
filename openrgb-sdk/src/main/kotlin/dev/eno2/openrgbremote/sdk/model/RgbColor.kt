@@ -30,6 +30,7 @@ public value class RgbColor(public val rgb: Int) {
         /** Parses `#RRGGBB`, `RRGGBB` or `#RGB`; returns null for anything else. */
         public fun parseHex(text: String): RgbColor? {
             val hex = text.trim().removePrefix("#")
+            if (hex.any { it -> it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) return null
             val expanded = when (hex.length) {
                 3 -> buildString { hex.forEach { append(it).append(it) } }
                 6 -> hex
