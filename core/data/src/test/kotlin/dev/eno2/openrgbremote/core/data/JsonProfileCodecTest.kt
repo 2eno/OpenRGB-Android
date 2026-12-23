@@ -63,6 +63,18 @@ class JsonProfileCodecTest {
     }
 
     @Test
+    fun `signed color entries are skipped on import`() {
+        val json = """
+            {"format": "openrgb-remote-profiles", "profiles": [
+                {"name": "Signed", "colors": ["-FFFFF", "+12345", "#FF0000"]}
+            ]}
+        """.trimIndent()
+        val profiles = assertIs<ProfileDecodeResult.Success>(codec.decode(json)).profiles
+        assertEquals(1, profiles.size)
+        assertEquals(listOf(0xFF0000), profiles[0].colors)
+    }
+
+    @Test
     fun `unusable files are rejected with a reason`() {
         assertEquals(ProfileImportError.NOT_JSON, error("this is not json"))
         assertEquals(ProfileImportError.NOT_JSON, error("[1, 2, 3]"))
