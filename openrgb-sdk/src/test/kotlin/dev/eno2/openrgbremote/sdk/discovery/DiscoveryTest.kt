@@ -1,5 +1,6 @@
 package dev.eno2.openrgbremote.sdk.discovery
 
+import dev.eno2.openrgbremote.sdk.protocol.PacketHeader
 import dev.eno2.openrgbremote.sdk.protocol.PacketId
 import dev.eno2.openrgbremote.sdk.protocol.ProtocolConstants
 import dev.eno2.openrgbremote.sdk.testing.FakeOpenRgbServer
@@ -8,7 +9,6 @@ import dev.eno2.openrgbremote.sdk.testing.closedPort
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -144,16 +144,10 @@ class OversizedPayloadServer : AutoCloseable {
             val hdr = ByteArray(ProtocolConstants.HEADER_SIZE)
             input.readFully(hdr)
             receivedPackets += PacketId.REQUEST_PROTOCOL_VERSION
-            // Write back a REQUEST_PROTOCOL_VERSION packet announcing 8 MiB payload but sending nothing
-            val bos = ByteArrayOutputStream(ProtocolConstants.HEADER_SIZE)
-            val dos = DataOutputStream(bos)
-            // Magic "ORGB"
-            dos.writeBytes("ORGB")
-            dos.writeInt(0)  // deviceId
-            dos.writeInt(PacketId.REQUEST_PROTOCOL_VERSION)
-            dos.writeInt(ProtocolConstants.MAX_PACKET_SIZE)  // 8 MiB announcement
-            dos.flush()
-            out.write(bos.toByteArray())
+            // Write back a REQUEST_PROTOCOL_VERSION packet announcing 8 MiB payload but sending
+            // no payload data. Uses PacketHeader.encode() for correct little-endian encoding.
+            val reply = PacketHeader(0, PacketId.REQUEST_PROTOCOL_VERSION, ProtocolConstants.MAX_PACKET_SIZE).encode()
+            out.write(reply)
             out.flush()
             // Do NOT send the actual 8 MiB payload
         } catch (_: Exception) {

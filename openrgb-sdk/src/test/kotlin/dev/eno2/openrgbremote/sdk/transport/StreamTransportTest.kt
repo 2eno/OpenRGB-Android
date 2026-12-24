@@ -235,18 +235,11 @@ class StreamTransportTest {
 
     /**
      * Build a raw 16-byte header with given (deviceId, packetId, payloadSize) without allocating
-     * any payload buffer.
+     * any payload buffer. Uses little-endian encoding as per the protocol.
      */
     private fun craftHeader(deviceId: Int, packetId: Int, payloadSize: Int): ByteArray {
-        val out = ByteArrayOutputStream(16)
-        val stream = java.io.DataOutputStream(out)
-        // Write magic "ORGB"
-        for (i in 0..3) stream.writeByte(ProtocolConstants.MAGIC[i].toInt())
-        stream.writeInt(deviceId)
-        stream.writeInt(packetId)
-        stream.writeInt(payloadSize)
-        stream.flush()
-        return out.toByteArray()
+        val header = PacketHeader(deviceId, packetId, payloadSize)
+        return header.encode()
     }
 
     /**
