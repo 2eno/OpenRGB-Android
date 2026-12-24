@@ -237,6 +237,36 @@ public class OpenRgbClient(
         _devices.update { list -> list.map { if (it.id == device.id) device else it } }
     }
 
+    /**
+     * Applies a sent command to the current entry of [target], the device it was addressed to.
+     * Sending suspends, so [target] may be outdated by now: [transform] gets the current entry,
+     * must only change what the command affects and must check indices against that entry.
+     * Does nothing if a reload removed the device or put a different one at its index.
+     */
+    private fun applyToDevice(target: OpenRgbDevice, transform: (OpenRgbDevice) -> OpenRgbDevice) {
+        _devices.update { list -> list.map { if (isSameDevice(it, target)) transform(it) else it } }
+    }
+
+    private fun isSameDevice(a: OpenRgbDevice, b: OpenRgbDevice): Boolean {
+        if (a.id != b.id) return false
+        if (ProtocolFeatures.hasUniqueIds(protocolVersion)) return true
+        // Ids are only list indices here, so compare what identifies the hardware as well.
+        return a.rawType == b.rawType && a.name == b.name && a.vendor == b.vendor &&
+            a.serial == b.serial && a.location == b.location
+    }
+
+    private fun applyMode(target: OpenRgbDevice, modeIndex: Int, mode: DeviceMode) {
+        val replaced = target.modes[modeIndex]
+        applyToDevice(target) { current ->
+            val existing = current.modes.getOrNull(modeIndex)
+            if (existing == null || existing.name != replaced.name || existing.value != replaced.value) {
+                current
+            } else {
+                current.copy(activeModeIndex = modeIndex, modes = current.modes.replaceAt(modeIndex, mode))
+            }
+        }
+    }
+
     // ------------------------------------------------------------------------------------
     // Commands
     // ------------------------------------------------------------------------------------
@@ -255,7 +285,8 @@ public class OpenRgbClient(
         send(Requests.updateLeds(deviceId, fitted))
         if (!ProtocolFeatures.hasSignalUpdate(protocolVersion)) {
             // Protocol 6+ servers echo the new colors via SIGNALUPDATE; older ones do not.
-            replaceDevice(device.copy(colors = ColorArray.of(fitted)))
+            val sent = ColorArray.of(fitted)
+            applyToDevice(device) { if (it.colors.size == sent.size) it.copy(colors = sent) else it }
         }
         return true
     }
@@ -268,9 +299,16 @@ public class OpenRgbClient(
         val fitted = fitToSize(colors, ColorArray.of(current))
         send(Requests.updateZoneLeds(deviceId, zoneIndex, fitted))
         if (!ProtocolFeatures.hasSignalUpdate(protocolVersion)) {
-            val all = device.colors.toIntArray()
-            fitted.copyInto(all, zone.startIndex, 0, minOf(fitted.size, all.size - zone.startIndex))
-            replaceDevice(device.copy(colors = ColorArray.of(all)))
+            applyToDevice(device) { current ->
+                val currentZone = current.zones.getOrNull(zoneIndex)
+                if (currentZone == null || currentZone.ledsCount != fitted.size || currentZone.startIndex > current.colors.size) {
+                    current
+                } else {
+                    val all = current.colors.toIntArray()
+                    fitted.copyInto(all, currentZone.startIndex, 0, minOf(fitted.size, all.size - currentZone.startIndex))
+                    current.copy(colors = ColorArray.of(all))
+                }
+            }
         }
         return true
     }
@@ -281,9 +319,13 @@ public class OpenRgbClient(
         if (ledIndex !in 0 until device.ledCount) return false
         send(Requests.updateSingleLed(deviceId, ledIndex, color))
         if (!ProtocolFeatures.hasSignalUpdate(protocolVersion)) {
-            val all = device.colors.toIntArray()
-            all[ledIndex] = color
-            replaceDevice(device.copy(colors = ColorArray.of(all)))
+            applyToDevice(device) { current ->
+                if (ledIndex !in 0 until current.ledCount) {
+                    current
+                } else {
+                    current.copy(colors = ColorArray.of(current.colors.toIntArray().also { it[ledIndex] = color }))
+                }
+            }
         }
         return true
     }
@@ -308,7 +350,7 @@ public class OpenRgbClient(
         val device = usableDevice(deviceId) ?: return false
         if (modeIndex !in device.modes.indices) return false
         send(Requests.updateMode(deviceId, modeIndex, mode, protocolVersion))
-        replaceDevice(device.copy(activeModeIndex = modeIndex, modes = device.modes.replaceAt(modeIndex, mode)))
+        applyMode(device, modeIndex, mode)
         return true
     }
 
@@ -318,7 +360,7 @@ public class OpenRgbClient(
         val device = usableDevice(deviceId) ?: return false
         if (modeIndex !in device.modes.indices) return false
         send(Requests.saveMode(deviceId, modeIndex, mode, protocolVersion))
-        replaceDevice(device.copy(activeModeIndex = modeIndex, modes = device.modes.replaceAt(modeIndex, mode)))
+        applyMode(device, modeIndex, mode)
         return true
     }
 

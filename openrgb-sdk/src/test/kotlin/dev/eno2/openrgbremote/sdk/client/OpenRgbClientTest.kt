@@ -3,6 +3,8 @@ package dev.eno2.openrgbremote.sdk.client
 import dev.eno2.openrgbremote.sdk.testing.FakeOpenRgbServer
 import dev.eno2.openrgbremote.sdk.testing.GarbageServer
 import dev.eno2.openrgbremote.sdk.testing.closedPort
+import dev.eno2.openrgbremote.sdk.model.DeviceMode
+import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
 import dev.eno2.openrgbremote.sdk.protocol.DeviceCodec
 import dev.eno2.openrgbremote.sdk.protocol.LittleEndianReader
 import dev.eno2.openrgbremote.sdk.protocol.PacketId
@@ -10,7 +12,10 @@ import dev.eno2.openrgbremote.sdk.protocol.Packet
 import dev.eno2.openrgbremote.sdk.transport.PacketTransport
 import dev.eno2.openrgbremote.sdk.transport.SocketTransport
 import dev.eno2.openrgbremote.sdk.transport.TransportFactory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -18,6 +23,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -323,5 +329,163 @@ class OpenRgbClientTest {
         val client = client(server.port)
         client.connect()
         assertFailsWith<IllegalStateException> { client.connect() }
+    }
+
+    /** Holds back the next packet with [packetId] until [release] completes. */
+    private class HeldSend(val packetId: Int) {
+        val reached = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+    }
+
+    private val heldSend = AtomicReference<HeldSend?>(null)
+
+    private fun holdingClient(port: Int): OpenRgbClient {
+        val factory = TransportFactory { host, p, timeout ->
+            val real = SocketTransport.connect(host, p, timeout)
+            object : PacketTransport by real {
+                override suspend fun send(packet: Packet) {
+                    val held = heldSend.get()
+                    if (held != null && held.packetId == packet.packetId && heldSend.compareAndSet(held, null)) {
+                        held.reached.complete(Unit)
+                        held.release.await()
+                    }
+                    real.send(packet)
+                }
+            }
+        }
+        return OpenRgbClient("127.0.0.1", port, fastConfig.copy(requestTimeoutMillis = 10_000), factory).closeLater()
+    }
+
+    /** Runs [command], keeps its [packetId] packet from being sent until [meanwhile] finished, and expects success. */
+    private suspend fun overlap(packetId: Int, command: suspend () -> Boolean, meanwhile: suspend () -> Unit) = coroutineScope {
+        val held = HeldSend(packetId)
+        heldSend.set(held)
+        val result = async { command() }
+        held.reached.await()
+        try {
+            meanwhile()
+        } finally {
+            held.release.complete(Unit)
+        }
+        assertTrue(result.await())
+    }
+
+    @Test
+    fun `updateLeds overlapping updateMode keeps the new colors and the new mode`() = test {
+        val client = holdingClient(server(5).port)
+        client.connect()
+        val direct = client.devices.value[0].modes[0].copy(speed = 7)
+
+        overlap(PacketId.RGBCONTROLLER_UPDATELEDS, { client.updateLeds(0, IntArray(8) { 0x112233 }) }) {
+            assertTrue(client.updateMode(0, 0, direct))
+        }
+
+        val device = client.devices.value[0]
+        assertEquals(List(8) { 0x112233 }, device.colors.toIntArray().toList())
+        assertEquals(0, device.activeModeIndex)
+        assertEquals(direct, device.modes[0])
+    }
+
+    @Test
+    fun `overlapping updateZoneLeds calls for different zones keep both changes`() = test {
+        val server = server(5)
+        val strip = server.devices[0]
+        val zone = strip.zones[0].copy(ledsMax = 4, ledsCount = 4)
+        server.devices = listOf(strip.copy(zones = listOf(zone, zone.copy(name = "Second", startIndex = 4))))
+        val client = holdingClient(server.port)
+        client.connect()
+
+        overlap(PacketId.RGBCONTROLLER_UPDATEZONELEDS, { client.updateZoneLeds(0, 0, IntArray(4) { 0xAA0000 }) }) {
+            assertTrue(client.updateZoneLeds(0, 1, IntArray(4) { 0x0000BB }))
+        }
+
+        assertEquals(List(4) { 0xAA0000 } + List(4) { 0x0000BB }, client.devices.value[0].colors.toIntArray().toList())
+    }
+
+    @Test
+    fun `overlapping updateSingleLed calls keep both changes`() = test {
+        val client = holdingClient(server(5).port)
+        client.connect()
+
+        overlap(PacketId.RGBCONTROLLER_UPDATESINGLELED, { client.updateSingleLed(1, 0, 0xAA0000) }) {
+            assertTrue(client.updateSingleLed(1, 3, 0x0000BB))
+        }
+
+        assertEquals(listOf(0xAA0000, 0, 0, 0x0000BB), client.devices.value[1].colors.toIntArray().toList())
+    }
+
+    /** Every command that changes local device state, by the packet it sends. */
+    private fun stateCommands(client: OpenRgbClient, mode: DeviceMode): Map<Int, suspend () -> Boolean> = mapOf(
+        PacketId.RGBCONTROLLER_UPDATELEDS to { client.updateLeds(0, IntArray(8) { 0x112233 }) },
+        PacketId.RGBCONTROLLER_UPDATEZONELEDS to { client.updateZoneLeds(0, 0, IntArray(8) { 0x112233 }) },
+        PacketId.RGBCONTROLLER_UPDATESINGLELED to { client.updateSingleLed(0, 7, 0x112233) },
+        PacketId.RGBCONTROLLER_UPDATEMODE to { client.updateMode(0, 0, mode) },
+        PacketId.RGBCONTROLLER_SAVEMODE to { client.saveMode(0, 0, mode) },
+    )
+
+    @ParameterizedTest
+    @ValueSource(
+        ints = [
+            PacketId.RGBCONTROLLER_UPDATELEDS, PacketId.RGBCONTROLLER_UPDATEZONELEDS, PacketId.RGBCONTROLLER_UPDATESINGLELED,
+            PacketId.RGBCONTROLLER_UPDATEMODE, PacketId.RGBCONTROLLER_SAVEMODE,
+        ],
+    )
+    fun `list reload during a send is not overwritten`(packetId: Int) = test {
+        val server = server(5)
+        val client = holdingClient(server.port)
+        client.connect()
+        val command = stateCommands(client, client.devices.value[0].modes[0]).getValue(packetId)
+        var reloaded = emptyList<OpenRgbDevice>()
+
+        overlap(packetId, command) {
+            // Same shape, so only the identity tells that index 0 is a different device now.
+            server.devices = listOf(FakeOpenRgbServer.device(300, "Hot-plugged", 8)) + server.devices
+            reloaded = client.refreshDevices()
+        }
+
+        assertEquals(listOf("Hot-plugged", "Fake Strip", "Fake Keyboard"), reloaded.map { it.name })
+        assertEquals(reloaded, client.devices.value)
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        ints = [
+            PacketId.RGBCONTROLLER_UPDATELEDS, PacketId.RGBCONTROLLER_UPDATEZONELEDS, PacketId.RGBCONTROLLER_UPDATESINGLELED,
+            PacketId.RGBCONTROLLER_UPDATEMODE, PacketId.RGBCONTROLLER_SAVEMODE,
+        ],
+    )
+    fun `command is not applied to a device whose layout changed during the send`(packetId: Int) = test {
+        val server = server(5)
+        val client = holdingClient(server.port)
+        client.connect()
+        val command = stateCommands(client, client.devices.value[0].modes[0]).getValue(packetId)
+        var reloaded = emptyList<OpenRgbDevice>()
+
+        overlap(packetId, command) {
+            val shrunk = FakeOpenRgbServer.device(100, "Fake Strip", 2)
+            server.devices = listOf(shrunk.copy(modes = shrunk.modes.drop(1), activeModeIndex = 0))
+            reloaded = client.refreshDevices()
+        }
+
+        assertEquals(2, reloaded.single().ledCount)
+        assertEquals(reloaded, client.devices.value)
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [PacketId.RGBCONTROLLER_UPDATEMODE, PacketId.RGBCONTROLLER_SAVEMODE])
+    fun `mode commands keep colors that arrived during the send on protocol 6`(packetId: Int) = test {
+        val client = holdingClient(server(6).port)
+        client.connect()
+        val mode = client.devices.value[0].modes[0]
+        val command: suspend () -> Boolean =
+            if (packetId == PacketId.RGBCONTROLLER_UPDATEMODE) ({ client.updateMode(100, 0, mode) }) else ({ client.saveMode(100, 0, mode) })
+
+        overlap(packetId, command) {
+            client.updateLeds(100, IntArray(8) { 0x112233 })
+            eventually("color echo") { client.devices.value[0].colors.rgbAt(0) == 0x112233 }
+        }
+
+        assertEquals(0x112233, client.devices.value[0].colors.rgbAt(0))
+        assertEquals(0, client.devices.value[0].activeModeIndex)
     }
 }
