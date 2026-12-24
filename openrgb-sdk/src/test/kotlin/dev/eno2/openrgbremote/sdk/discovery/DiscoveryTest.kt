@@ -1,15 +1,5 @@
 package dev.eno2.openrgbremote.sdk.discovery
 
-import dev.eno2.openrgbremote.sdk.model.ColorArray
-import dev.eno2.openrgbremote.sdk.model.DeviceType
-import dev.eno2.openrgbremote.sdk.model.DeviceMode
-import dev.eno2.openrgbremote.sdk.model.DeviceCodec
-import dev.eno2.openrgbremote.sdk.model.Led
-import dev.eno2.openrgbremote.sdk.model.ModeFlags
-import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
-import dev.eno2.openrgbremote.sdk.model.Zone
-import dev.eno2.openrgbremote.sdk.model.ZoneType
-import dev.eno2.openrgbremote.sdk.protocol.LittleEndianWriter
 import dev.eno2.openrgbremote.sdk.protocol.PacketId
 import dev.eno2.openrgbremote.sdk.protocol.ProtocolConstants
 import dev.eno2.openrgbremote.sdk.testing.FakeOpenRgbServer
@@ -146,7 +136,8 @@ class OversizedPayloadServer : AutoCloseable {
     }
 
     private fun handle(socket: Socket) {
-        val input = socket.getInputStream().also { java.io.DataInputStream(it).apply { /* mark stream */ } }
+        val inStream = socket.getInputStream()
+        val input = java.io.DataInputStream(inStream)
         val out = java.io.DataOutputStream(socket.getOutputStream())
         try {
             // Read the incoming REQUEST_PROTOCOL_VERSION packet (16-byte header + 4-byte payload)
