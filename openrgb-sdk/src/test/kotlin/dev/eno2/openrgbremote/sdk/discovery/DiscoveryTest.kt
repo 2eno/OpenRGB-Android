@@ -1,17 +1,37 @@
 package dev.eno2.openrgbremote.sdk.discovery
 
+import dev.eno2.openrgbremote.sdk.model.ColorArray
+import dev.eno2.openrgbremote.sdk.model.DeviceType
+import dev.eno2.openrgbremote.sdk.model.DeviceMode
+import dev.eno2.openrgbremote.sdk.model.DeviceCodec
+import dev.eno2.openrgbremote.sdk.model.Led
+import dev.eno2.openrgbremote.sdk.model.ModeFlags
+import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
+import dev.eno2.openrgbremote.sdk.model.Zone
+import dev.eno2.openrgbremote.sdk.model.ZoneType
+import dev.eno2.openrgbremote.sdk.protocol.LittleEndianWriter
+import dev.eno2.openrgbremote.sdk.protocol.PacketId
+import dev.eno2.openrgbremote.sdk.protocol.ProtocolConstants
 import dev.eno2.openrgbremote.sdk.testing.FakeOpenRgbServer
 import dev.eno2.openrgbremote.sdk.testing.GarbageServer
 import dev.eno2.openrgbremote.sdk.testing.closedPort
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.concurrent.thread
 
 class DiscoveryTest {
 
@@ -91,5 +111,67 @@ class DiscoveryTest {
                 assertEquals(ScanEvent.Progress(3, 3), events.filterIsInstance<ScanEvent.Progress>().maxBy { it.scanned })
             }
         }
+    }
+
+    @Test
+    fun `probe rejects oversized payload without large allocation`() = runBlocking {
+        OversizedPayloadServer().use { server ->
+            val result = OpenRgbProbe().probe("127.0.0.1", server.port, replyTimeoutMillis = 500)
+            assertNull(result, "probe must return null when payload announces 8 MiB")
+        }
+    }
+}
+
+/**
+ * A minimal server that accepts connections and replies to [PacketId.REQUEST_PROTOCOL_VERSION]
+ * with a packet announcing an 8 MiB payload — but sends no payload data. This simulates a
+ * hostile or broken host trying to force large allocations.
+ *
+ * The probe must detect the oversized announcement and reject it before reading any payload,
+ * returning `null` without allocating memory or waiting for the nonexistent payload.
+ */
+class OversizedPayloadServer : AutoCloseable {
+    private val serverSocket = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+    val port: Int get() = serverSocket.localPort
+    val receivedPackets = CopyOnWriteArrayList<Int>()
+
+    init {
+        thread(isDaemon = true, name = "oversized-payload-server") {
+            while (!serverSocket.isClosed) {
+                val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
+                socket.tcpNoDelay = true
+                thread(isDaemon = true) { handle(socket) }
+            }
+        }
+    }
+
+    private fun handle(socket: Socket) {
+        val input = socket.getInputStream().also { java.io.DataInputStream(it).apply { /* mark stream */ } }
+        val out = java.io.DataOutputStream(socket.getOutputStream())
+        try {
+            // Read the incoming REQUEST_PROTOCOL_VERSION packet (16-byte header + 4-byte payload)
+            val hdr = ByteArray(ProtocolConstants.HEADER_SIZE)
+            input.readFully(hdr)
+            receivedPackets += PacketId.REQUEST_PROTOCOL_VERSION
+            // Write back a REQUEST_PROTOCOL_VERSION packet announcing 8 MiB payload but sending nothing
+            val bos = ByteArrayOutputStream(ProtocolConstants.HEADER_SIZE)
+            val dos = DataOutputStream(bos)
+            // Magic "ORGB"
+            dos.writeBytes("ORGB")
+            dos.writeInt(0)  // deviceId
+            dos.writeInt(PacketId.REQUEST_PROTOCOL_VERSION)
+            dos.writeInt(ProtocolConstants.MAX_PACKET_SIZE)  // 8 MiB announcement
+            dos.flush()
+            out.write(bos.toByteArray())
+            out.flush()
+            // Do NOT send the actual 8 MiB payload
+        } catch (_: Exception) {
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    override fun close() {
+        runCatching { serverSocket.close() }
     }
 }

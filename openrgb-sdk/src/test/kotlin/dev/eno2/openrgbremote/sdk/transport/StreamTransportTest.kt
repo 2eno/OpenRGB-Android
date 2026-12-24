@@ -183,6 +183,57 @@ class StreamTransportTest {
     }
 
     /**
+     * Test (c.1) — custom maxPayloadSize rejects payloads within the 8 MiB range.
+     *
+     * A transport configured with a 4 KiB limit must reject a 1 MiB announcement before allocating.
+     */
+    @Test
+    fun `transport with small maxPayloadSize rejects mid-range payloads before allocation`() = runBlocking {
+        // craftHeader writes only the 16-byte header — no payload buffer
+        val raw = craftHeader(0, PacketId.ACK, 1024 * 1024)
+
+        val tr = StreamTransport(
+            eofStream(raw),
+            NullOutputStream(),
+            onClose = {},
+            isAlive = { true },
+            maxPayloadSize = 4096,
+        )
+
+        withTimeout(3_000) {
+            try {
+                tr.receive()
+                assertTrue(false, "receive() should have thrown ProtocolException")
+            } catch (_: ProtocolException) {
+                // expected — payload size exceeds the transport's 4 KiB limit
+            }
+        }
+    }
+
+    /**
+     * Test (c.2) — payloads within the custom maxPayloadSize still round-trip normally.
+     */
+    @Test
+    fun `transport with small maxPayloadSize still accepts payloads up to the limit`() = runBlocking {
+        val payload = ByteArray(2048) { it.toByte() }
+        val pkt = Packet(42, PacketId.ACK, payload)
+        val bytes = pkt.encode()
+
+        val tr = StreamTransport(
+            eofStream(bytes),
+            NullOutputStream(),
+            onClose = {},
+            isAlive = { true },
+            maxPayloadSize = 4096,
+        )
+
+        val received = receiveWithTimeout(tr, 3_000)
+        assertEquals(42, received.deviceId)
+        assertEquals(PacketId.ACK, received.packetId)
+        assertTrue(received.payload contentEquals payload)
+    }
+
+    /**
      * Build a raw 16-byte header with given (deviceId, packetId, payloadSize) without allocating
      * any payload buffer.
      */

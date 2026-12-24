@@ -2,6 +2,8 @@ package dev.eno2.openrgbremote.sdk.transport
 
 import dev.eno2.openrgbremote.sdk.protocol.Packet
 import dev.eno2.openrgbremote.sdk.protocol.PacketHeader
+import dev.eno2.openrgbremote.sdk.protocol.PacketId
+import dev.eno2.openrgbremote.sdk.protocol.ProtocolException
 import dev.eno2.openrgbremote.sdk.protocol.ProtocolConstants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -32,6 +34,7 @@ public open class StreamTransport(
     private val output: OutputStream,
     private val onClose: () -> Unit,
     private val isAlive: () -> Boolean = { true },
+    private val maxPayloadSize: Int = ProtocolConstants.MAX_PACKET_SIZE,
 ) : PacketTransport {
     private val input = DataInputStream(BufferedInputStream(input, 64 * 1024))
     private val writeLock = Mutex()
@@ -85,6 +88,9 @@ public open class StreamTransport(
             throw EOFException("Server closed the connection")
         }
         val header = PacketHeader.decode(headerBytes)
+        if (header.payloadSize > maxPayloadSize) {
+            throw ProtocolException("Packet ${PacketId.nameOf(header.packetId)} announces ${header.payloadSize} bytes, limit is $maxPayloadSize")
+        }
         val payload = if (header.payloadSize == 0) Packet.EMPTY else ByteArray(header.payloadSize).also { input.readFully(it) }
         return Packet(header.deviceId, header.packetId, payload)
     }
@@ -106,21 +112,41 @@ public open class StreamTransport(
  * reason about. `TCP_NODELAY` is enabled because LED frames are small and latency-sensitive;
  * Nagle's algorithm would otherwise delay frames by up to 200 ms.
  */
-public class SocketTransport private constructor(socket: Socket) : StreamTransport(
+public class SocketTransport private constructor(
+    socket: Socket,
+    onClose: () -> Unit,
+    isAlive: () -> Boolean,
+    maxPayloadSize: Int = ProtocolConstants.MAX_PACKET_SIZE,
+) : StreamTransport(
     input = socket.getInputStream(),
     output = socket.getOutputStream(),
-    // Closing the socket unblocks a reader stuck in readFully().
-    onClose = {
-        runCatching { socket.shutdownInput() }
-        runCatching { socket.close() }
-    },
-    isAlive = { !socket.isClosed },
+    onClose = onClose,
+    isAlive = isAlive,
+    maxPayloadSize = maxPayloadSize,
 ) {
     public companion object Factory : TransportFactory {
         override suspend fun connect(host: String, port: Int, connectTimeoutMillis: Int): PacketTransport =
             withContext(Dispatchers.IO) {
                 // Resolves (DNS) and connects inside the IO context, trying every address.
-                SocketTransport(SocketConnector.connect(host, port, connectTimeoutMillis))
+                create(SocketConnector.connect(host, port, connectTimeoutMillis))
             }
+
+        /**
+         * Creates a [SocketTransport] for a specific connection.
+         * @param maxPayloadSize maximum payload size to accept before allocation;
+         *   use [ProtocolConstants.MAX_PACKET_SIZE] for normal connections or a smaller value
+         *   (e.g. 4 KiB) when probing unknown hosts to bound memory usage.
+         */
+        public fun create(socket: Socket, maxPayloadSize: Int = ProtocolConstants.MAX_PACKET_SIZE): SocketTransport {
+            return SocketTransport(
+                socket,
+                onClose = {
+                    runCatching { socket.shutdownInput() }
+                    runCatching { socket.close() }
+                },
+                isAlive = { !socket.isClosed },
+                maxPayloadSize = maxPayloadSize,
+            )
+        }
     }
 }
