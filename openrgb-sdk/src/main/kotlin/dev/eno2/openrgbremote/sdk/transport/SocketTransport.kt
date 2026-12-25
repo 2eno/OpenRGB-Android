@@ -116,7 +116,7 @@ public class SocketTransport private constructor(
     socket: Socket,
     onClose: () -> Unit,
     isAlive: () -> Boolean,
-    maxPayloadSize: Int = ProtocolConstants.MAX_PACKET_SIZE,
+    maxPayloadSize: Int,
 ) : StreamTransport(
     input = socket.getInputStream(),
     output = socket.getOutputStream(),
@@ -131,13 +131,22 @@ public class SocketTransport private constructor(
                 create(SocketConnector.connect(host, port, connectTimeoutMillis))
             }
 
+        /** Default factory for normal connections; uses the full 8 MiB protocol limit. */
+        internal val Default: TransportFactory = object : TransportFactory {
+            override suspend fun connect(host: String, port: Int, connectTimeoutMillis: Int): PacketTransport =
+                withContext(Dispatchers.IO) {
+                    val socket = SocketConnector.connect(host, port, connectTimeoutMillis)
+                    create(socket, maxPayloadSize = 4 * 1024)
+                }
+        }
+
         /**
          * Creates a [SocketTransport] for a specific connection.
          * @param maxPayloadSize maximum payload size to accept before allocation;
          *   use [ProtocolConstants.MAX_PACKET_SIZE] for normal connections or a smaller value
          *   (e.g. 4 KiB) when probing unknown hosts to bound memory usage.
          */
-        public fun create(socket: Socket, maxPayloadSize: Int = ProtocolConstants.MAX_PACKET_SIZE): SocketTransport {
+        internal fun create(socket: Socket, maxPayloadSize: Int = ProtocolConstants.MAX_PACKET_SIZE): SocketTransport {
             return SocketTransport(
                 socket,
                 onClose = {

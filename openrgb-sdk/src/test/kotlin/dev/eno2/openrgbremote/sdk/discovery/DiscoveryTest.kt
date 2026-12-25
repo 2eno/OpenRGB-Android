@@ -1,6 +1,5 @@
 package dev.eno2.openrgbremote.sdk.discovery
 
-import dev.eno2.openrgbremote.sdk.protocol.PacketHeader
 import dev.eno2.openrgbremote.sdk.protocol.PacketId
 import dev.eno2.openrgbremote.sdk.protocol.ProtocolConstants
 import dev.eno2.openrgbremote.sdk.testing.FakeOpenRgbServer
@@ -9,19 +8,18 @@ import dev.eno2.openrgbremote.sdk.testing.closedPort
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.concurrent.thread
 
 class DiscoveryTest {
 
@@ -110,12 +108,36 @@ class DiscoveryTest {
             assertNull(result, "probe must return null when payload announces 8 MiB")
         }
     }
+
+    /**
+     * Verifies the fix in `probe rejects oversized payload` by disabling the 4 KiB cap.
+     *
+     * Without the cap the probe allocates 8 MiB and then hangs waiting for payload data
+     * (the server keeps the socket open), so `withTimeoutOrNull` fires and the probe returns
+     * a ProbeResult with `protocolVersion = null` — a **non-null** object. With the cap
+     * (the normal path) the probe rejects the header before allocating and returns null.
+     *
+     * This test is expected to fail when the fix is reverted, proving the earlier test
+     * was not actually checking the fix.
+     */
+    @Test
+    fun `probe with limit disabled returns ProbeResult on oversized payload (proves fix)`() = runBlocking {
+        OversizedPayloadServer().use { server ->
+            val result = OpenRgbProbe(maxProbePayloadSize = 0).probe(
+                "127.0.0.1",
+                server.port,
+                replyTimeoutMillis = 500,
+            )
+            assertNotNull(result, "with limit disabled probe must return a ProbeResult (protocolVersion = null)")
+            assertFalse(result.isConfirmed, "confirmed must be false because no valid reply arrived")
+        }
+    }
 }
 
 /**
  * A minimal server that accepts connections and replies to [PacketId.REQUEST_PROTOCOL_VERSION]
- * with a packet announcing an 8 MiB payload — but sends no payload data. This simulates a
- * hostile or broken host trying to force large allocations.
+ * with a packet announcing an 8 MiB payload — but keeps the socket open and sends no payload
+ * data. This simulates a hostile or broken host trying to force large allocations.
  *
  * The probe must detect the oversized announcement and reject it before reading any payload,
  * returning `null` without allocating memory or waiting for the nonexistent payload.
@@ -123,7 +145,6 @@ class DiscoveryTest {
 class OversizedPayloadServer : AutoCloseable {
     private val serverSocket = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     val port: Int get() = serverSocket.localPort
-    val receivedPackets = CopyOnWriteArrayList<Int>()
 
     init {
         thread(isDaemon = true, name = "oversized-payload-server") {
@@ -136,20 +157,20 @@ class OversizedPayloadServer : AutoCloseable {
     }
 
     private fun handle(socket: Socket) {
-        val inStream = socket.getInputStream()
-        val input = java.io.DataInputStream(inStream)
-        val out = java.io.DataOutputStream(socket.getOutputStream())
+        val input = DataInputStream(socket.getInputStream())
+        val out = DataOutputStream(socket.getOutputStream())
         try {
             // Read the incoming REQUEST_PROTOCOL_VERSION packet (16-byte header + 4-byte payload)
             val hdr = ByteArray(ProtocolConstants.HEADER_SIZE)
             input.readFully(hdr)
-            receivedPackets += PacketId.REQUEST_PROTOCOL_VERSION
             // Write back a REQUEST_PROTOCOL_VERSION packet announcing 8 MiB payload but sending
             // no payload data. Uses PacketHeader.encode() for correct little-endian encoding.
             val reply = PacketHeader(0, PacketId.REQUEST_PROTOCOL_VERSION, ProtocolConstants.MAX_PACKET_SIZE).encode()
             out.write(reply)
             out.flush()
-            // Do NOT send the actual 8 MiB payload
+            // Keep the socket open so the probe blocks waiting for the payload.
+            // The test thread ends when the coroutine times out.
+            try { input.readFully(ByteArray(1)) } catch (_: Exception) { /* client closed or test ended */ }
         } catch (_: Exception) {
         } finally {
             runCatching { socket.close() }

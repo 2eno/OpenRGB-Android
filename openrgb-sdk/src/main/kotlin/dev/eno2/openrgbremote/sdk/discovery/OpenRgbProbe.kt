@@ -28,25 +28,41 @@ public data class ProbeResult(
     val isConfirmed: Boolean get() = protocolVersion != null
 }
 
-/** Maximum payload size for probe replies (4 KiB). Probe replies are a protocol version plus
- * short name strings; normal connections keep the full 8 MiB protocol limit. */
-private const val PROBE_MAX_PAYLOAD_SIZE: Int = 4 * 1024
-
 /**
  * Checks whether an OpenRGB SDK server listens on host:port by performing the first step of the
  * handshake. A plain TCP connect is not enough: many devices have random open ports.
  *
- * @param maxProbePayloadSize maximum payload size for probe replies (default 4 KiB). Smaller
- *   values reduce memory exposure to hostile hosts during subnet scans.
+ * Probe replies are a protocol version plus short name strings; normal connections keep the full
+ * 8 MiB protocol limit. A dedicated [transportFactory] enforces a 4 KiB cap for probe traffic so
+ * hostile hosts on a LAN scan cannot force large allocations.
+ *
+ * @param transportFactory factory producing the transport used for probing. The default instance
+ *   already applies a 4 KiB payload-size cap; pass a custom factory only when you need
+ *   SSH-tunnelled or otherwise specialised connections (those should configure their own limits).
+ * @param clientName name sent to protocol 6+ servers so they can echo back their hostname.
+ * @param maxProbePayloadSize maximum payload size for probe traffic. Defaults to the factory's
+ *   built-in limit (4 KiB for the default factory). Set to `0` to use the factory's default
+ *   and to `Int.MAX_VALUE` to disable the cap (tests only).
  */
 public class OpenRgbProbe(
-    private val transportFactory: TransportFactory = SocketTransport.Factory,
+    private val transportFactory: TransportFactory = SocketTransport.Factory.Default,
     private val clientName: String = "OpenRGB Remote (scan)",
-    private val maxProbePayloadSize: Int = PROBE_MAX_PAYLOAD_SIZE,
+    maxProbePayloadSize: Int = 0,
 ) {
+    private val effectiveFactory: TransportFactory = when {
+        maxProbePayloadSize <= 0 -> transportFactory
+        maxProbePayloadSize == Int.MAX_VALUE -> SocketTransport.Factory
+        else -> object : TransportFactory {
+            override suspend fun connect(host: String, port: Int, connectTimeoutMillis: Int): PacketTransport =
+                withContext(Dispatchers.IO) {
+                    val socket = SocketConnector.connect(host, port, connectTimeoutMillis)
+                    SocketTransport.create(socket, maxPayloadSize = maxProbePayloadSize)
+                }
+        }
+    }
     /**
-     * @return null if nothing accepts connections on the port or something else answered,
-     *   a [ProbeResult] otherwise.
+     * @return null if nothing accepts connections on the port, something else answered, or the
+     *   server announced a payload exceeding the 4 KiB probe limit.
      */
     public suspend fun probe(
         host: String,
@@ -55,16 +71,8 @@ public class OpenRgbProbe(
         replyTimeoutMillis: Long = 1_500,
     ): ProbeResult? {
         val transport: PacketTransport = try {
-            if (transportFactory === SocketTransport.Factory) {
-                // Use the default factory: create a transport with a small payload limit
-                // so a hostile host cannot force large allocations.
-                withContext(Dispatchers.IO) {
-                    val socket = SocketConnector.connect(host, port, connectTimeoutMillis)
-                    SocketTransport.create(socket, maxPayloadSize = maxProbePayloadSize)
-                }
-            } else {
-                // Custom factory: trust the caller to configure it properly.
-                transportFactory.connect(host, port, connectTimeoutMillis)
+            withContext(Dispatchers.IO) {
+                effectiveFactory.connect(host, port, connectTimeoutMillis)
             }
         } catch (e: CancellationException) {
             throw e
