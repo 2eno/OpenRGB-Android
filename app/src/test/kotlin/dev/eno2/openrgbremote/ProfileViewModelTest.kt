@@ -1,5 +1,10 @@
 package dev.eno2.openrgbremote
 
+import kotlinx.coroutines.Dispatchers
+import dev.eno2.openrgbremote.feature.profiles.ImportFile
+import dev.eno2.openrgbremote.feature.profiles.MAX_IMPORT_BYTES
+import dev.eno2.openrgbremote.feature.profiles.readImportFile
+import kotlin.test.assertIs
 import androidx.lifecycle.SavedStateHandle
 import dev.eno2.openrgbremote.core.data.profile.JsonProfileCodec
 import dev.eno2.openrgbremote.core.domain.model.BuiltInProfiles
@@ -67,7 +72,7 @@ class ProfileViewModelTest {
     private val codec = JsonProfileCodec()
 
     private fun TestScope.listViewModel(): ProfilesViewModel {
-        val vm = ProfilesViewModel(ObserveProfiles(repo), overviews, DeleteProfile(repo, slots, schedules), ApplyProfile(overviews, lighting, FakeEffectController()), DuplicateProfile(repo, save), ImportProfiles(repo, codec, save), codec)
+        val vm = ProfilesViewModel(ObserveProfiles(repo), overviews, DeleteProfile(repo, slots, schedules), ApplyProfile(overviews, lighting, FakeEffectController()), DuplicateProfile(repo, save), ImportProfiles(repo, codec, save, Dispatchers.Unconfined), codec)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.state.collect {} }
         return vm
     }
@@ -110,7 +115,7 @@ class ProfileViewModelTest {
         val vm = listViewModel()
         val json = assertNotNull(vm.exportJson(null))
         assertTrue("Desk" in json)
-        vm.import(json)
+        vm.import(ImportFile.Content(json))
         assertEquals(ProfilesMessage.Imported(1), vm.state.value.message)
         assertEquals(listOf("Desk", "Desk 2"), repo.profiles.value.map { it.name })
 
@@ -121,15 +126,33 @@ class ProfileViewModelTest {
     @Test
     fun `import and export problems are reported`() = runTest {
         val vm = listViewModel()
-        vm.import("no json")
+        vm.import(ImportFile.Content("no json"))
         assertEquals(ProfilesMessage.ImportFailed(ProfileImportError.NOT_JSON), vm.state.value.message)
-        vm.import(null)
+        vm.import(ImportFile.Unreadable)
         assertEquals(ProfilesMessage.ImportUnreadable, vm.state.value.message)
         vm.onExportFinished(false)
         assertEquals(ProfilesMessage.ExportFailed, vm.state.value.message)
         vm.delete(1)
         assertNull(vm.exportJson(null))
         assertEquals(ProfilesMessage.NothingToExport, vm.state.value.message)
+    }
+
+    @Test
+    fun `a file over the size limit is reported as too large, not unreadable`() = runTest {
+        val vm = listViewModel()
+        vm.import(readImportFile(ByteArray(MAX_IMPORT_BYTES + 1).inputStream()))
+        assertEquals(ProfilesMessage.ImportTooLarge, vm.state.value.message)
+    }
+
+    @Test
+    fun `files up to the size limit are read and failing streams are unreadable`() {
+        val content = assertIs<ImportFile.Content>(readImportFile(ByteArray(MAX_IMPORT_BYTES) { 'a'.code.toByte() }.inputStream()))
+        assertEquals(MAX_IMPORT_BYTES, content.json.length)
+        val broken = object : java.io.InputStream() {
+            override fun read(): Int = throw java.io.IOException("gone")
+        }
+        assertEquals(ImportFile.Unreadable, readImportFile(broken))
+        assertEquals(ImportFile.Unreadable, readImportFile(null))
     }
 
     @Test
