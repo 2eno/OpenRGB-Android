@@ -42,23 +42,32 @@ public class LedFrameStreamer(
     private class Lane(val mailbox: Channel<IntArray>, val job: Job)
 
     private val lanes = ConcurrentHashMap<Int, Lane>()
+    private var stopped = false
+    private val lock = Any()
     private val _stats = MutableStateFlow(StreamStats())
     public val stats: StateFlow<StreamStats> = _stats.asStateFlow()
 
     /** Queues [colors] (`0xRRGGBB` per LED) for [deviceId], replacing a pending older frame. */
     public fun submit(deviceId: Int, colors: IntArray) {
-        val lane = lanes.computeIfAbsent(deviceId) { startLane(it) }
-        _stats.update { it.copy(submitted = it.submitted + 1) }
-        lane.mailbox.trySend(colors)
+        synchronized(lock) {
+            if (stopped) return
+            val lane = lanes.computeIfAbsent(deviceId) { startLane(it) }
+            _stats.update { it.copy(submitted = it.submitted + 1) }
+            lane.mailbox.trySend(colors)
+        }
     }
 
     /** Stops all lanes; pending frames are discarded. */
     public fun stop() {
-        lanes.values.forEach {
-            it.mailbox.close()
-            it.job.cancel()
+        synchronized(lock) {
+            if (stopped) return
+            stopped = true
+            lanes.values.forEach {
+                it.mailbox.close()
+                it.job.cancel()
+            }
+            lanes.clear()
         }
-        lanes.clear()
     }
 
     private fun startLane(deviceId: Int): Lane {
