@@ -47,6 +47,7 @@ class LightingControllerTest {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var fake: FakeOpenRgbServer? = null
+    private lateinit var manager: ConnectionManager
 
     @After
     fun tearDown() {
@@ -87,7 +88,7 @@ class LightingControllerTest {
             val server = FakeOpenRgbServer(version, devices).also { fake = it }
             val network = object : NetworkMonitor { override val isOnline = MutableStateFlow(true) }
             val config = OpenRgbClientConfig(protocolVersionTimeoutMillis = 300, heartbeatIntervalMillis = 0)
-            val manager = ConnectionManager(Servers(Server(1, "PC", "127.0.0.1", server.port)), network, scope, config)
+            manager = ConnectionManager(Servers(Server(1, "PC", "127.0.0.1", server.port)), network, scope, config)
             manager.statuses.first { it[1L] is ConnectionStatus.Connected }
             manager.devices.first { it[1L]?.size == 2 }
             block(LightingController(manager, scope), server)
@@ -100,6 +101,14 @@ class LightingControllerTest {
             delay(25)
         }
         throw AssertionError("$name colors are ${devices.first { it.name == name }.colors}, expected $expected")
+    }
+
+    /**
+     * Before protocol 6 the client updates its own colors only after sending, so the server can be ahead.
+     * Zone and LED changes are merged into the client's colors: wait for those before the next change.
+     */
+    private suspend fun awaitClientColors(name: String, expected: List<Int>) {
+        manager.devices.first { all -> all[1L]?.first { it.name == name }?.colors?.toIntArray()?.toList() == expected }
     }
 
     @Test
@@ -117,8 +126,10 @@ class LightingControllerTest {
     fun `zones and single LEDs keep the other colors`() = test(4) { lighting, server ->
         lighting.setColor(listOf(ColorTarget.Device(stripKey)), 0x000011, preview = false)
         server.awaitColors("Strip", List(8) { 0x000011 })
+        awaitClientColors("Strip", List(8) { 0x000011 })
         lighting.setColor(listOf(ColorTarget.Zones(stripKey, setOf(1))), 0xAA0000, preview = false)
         server.awaitColors("Strip", List(3) { 0x000011 } + List(5) { 0xAA0000 })
+        awaitClientColors("Strip", List(3) { 0x000011 } + List(5) { 0xAA0000 })
         lighting.setColor(listOf(ColorTarget.Led(stripKey, 0)), 0x00BB00, preview = false)
         server.awaitColors("Strip", listOf(0x00BB00, 0x000011, 0x000011) + List(5) { 0xAA0000 })
         assertEquals(0, lighting.setColor(listOf(ColorTarget.Led(stripKey, 99)), 1, preview = false))

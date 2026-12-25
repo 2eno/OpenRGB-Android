@@ -190,7 +190,8 @@ fun ActionPickerDialog(
                 if (allowNone) Option(stringResource(R.string.quick_none), current == null) { onPick(null) }
                 Option(stringResource(R.string.quick_off), current == QuickAction.Off) { onPick(QuickAction.Off) }
                 SectionHeader(stringResource(R.string.quick_section_profiles))
-                // Schedules cannot start effects, so dynamic profiles are left out there too.
+                // Schedules cannot start effects, so dynamic profiles are left out there too. One that is
+                // made dynamic after it was scheduled is applied as static colors.
                 profiles.filter { allowEffects || !it.isDynamic }.forEach { profile ->
                     val action = QuickAction.ApplyProfile(profile.id)
                     Option(profileDisplayName(profile), current == action, colors = ProfileRenderer.preview(profile, 6).toList()) { onPick(action) }

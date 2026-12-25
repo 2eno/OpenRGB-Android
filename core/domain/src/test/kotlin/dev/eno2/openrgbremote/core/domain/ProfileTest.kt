@@ -214,4 +214,27 @@ class ProfileTest {
         codec.result = ProfileDecodeResult.Success(emptyList())
         assertEquals(ImportProfilesResult.Failed(ProfileImportError.NO_PROFILES), import("{}"))
     }
+
+    @Test
+    fun `the still profile of a rainbow shows its hues at the profile's brightness`() {
+        val saved = profile(ColorLayout.BLOCKS, 0xFFFFFF, brightness = 0.5f).copy(animation = ProfileAnimation(EffectId.RAINBOW_WAVE))
+
+        val still = ProfileRenderer.still(saved)
+
+        assertNull(still.animation)
+        val strip = IntArray(Profile.MAX_COLORS) { ProfileRenderer.colorAt(still, it, Profile.MAX_COLORS) }
+        for (color in strip.toList() + ProfileRenderer.dominantColor(still)) {
+            val channels = listOf(color shr 16 and 0xFF, color shr 8 and 0xFF, color and 0xFF)
+            assertEquals(128, channels.max(), "half brightness")
+            assertEquals(0, channels.min(), "saturated, not white")
+        }
+    }
+
+    @Test
+    fun `the still profile of an effect with a palette keeps colors and layout`() {
+        val static = profile(ColorLayout.BLOCKS, 0xFF0000, 0x0000FF)
+
+        assertEquals(static, ProfileRenderer.still(static.copy(animation = ProfileAnimation(EffectId.BREATHING))))
+        assertEquals(static, ProfileRenderer.still(static))
+    }
 }
