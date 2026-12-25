@@ -248,7 +248,8 @@ are added as further tabs once they are implemented.
   `AlarmManager.setWindow(RTC_WAKEUP)` with a 10-minute window: no exact-alarm permission is
   needed, and WorkManager would not guarantee the time of day at all. A `BroadcastReceiver`
   (`goAsync`) runs the action and schedules the next occurrence; after a reboot, time or time zone
-  change, or an app update, all alarms are rebuilt. The next trigger is computed with
+  change, or an app update, all alarms are rebuilt. The planned occurrence is stored until it is
+  delivered, so rebuilding within the 10-minute window does not skip a due run. The next trigger is computed with
   `ZonedDateTime`, so daylight saving gaps shift the time to the next valid minute.
 * **Effect service** (`EffectService`, type `connectedDevice`, additionally `microphone` for
   music) for running dynamic effects, with a notification including a stop action.
