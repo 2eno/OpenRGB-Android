@@ -72,6 +72,9 @@ class FakeOpenRgbServer(
     /** When true the server swallows every packet without answering (simulates a hung PC). */
     @Volatile var unresponsive = false
 
+    /** Data requests for this device id are not answered, although the device stays listed. */
+    @Volatile var silentDeviceId: Int? = null
+
     init {
         thread(isDaemon = true, name = "fake-openrgb-accept") {
             while (!serverSocket.isClosed) {
@@ -88,7 +91,9 @@ class FakeOpenRgbServer(
 
     fun packets(id: Int): List<Packet> = received.filter { it.packet.packetId == id }.map { it.packet }
 
-    fun broadcastDeviceListUpdated() = connections.forEach { runCatching { it.send(Packet(0, PacketId.DEVICE_LIST_UPDATED)) } }
+    fun broadcast(packet: Packet) = connections.forEach { runCatching { it.send(packet) } }
+
+    fun broadcastDeviceListUpdated() = broadcast(Packet(0, PacketId.DEVICE_LIST_UPDATED))
 
     fun dropAllConnections() {
         connections.forEach { runCatching { it.socket.close() } }
@@ -147,7 +152,7 @@ class FakeOpenRgbServer(
                     c.clientVersion
                 }
                 val index = indexOf(c, packet.deviceId)
-                if (index >= 0) {
+                if (index >= 0 && packet.deviceId != silentDeviceId) {
                     c.send(Packet(packet.deviceId, PacketId.REQUEST_CONTROLLER_DATA, DeviceCodec.encodeControllerData(devices[index], version)))
                 }
             }
