@@ -33,33 +33,18 @@ public data class ProbeResult(
  * handshake. A plain TCP connect is not enough: many devices have random open ports.
  *
  * Probe replies are a protocol version plus short name strings; normal connections keep the full
- * 8 MiB protocol limit. A dedicated [transportFactory] enforces a 4 KiB cap for probe traffic so
+ * 8 MiB protocol limit. The default [transportFactory] enforces a 4 KiB cap for probe traffic so
  * hostile hosts on a LAN scan cannot force large allocations.
  *
  * @param transportFactory factory producing the transport used for probing. The default instance
- *   already applies a 4 KiB payload-size cap; pass a custom factory only when you need
+ *   applies a 4 KiB payload-size cap; pass a custom factory only when you need
  *   SSH-tunnelled or otherwise specialised connections (those should configure their own limits).
  * @param clientName name sent to protocol 6+ servers so they can echo back their hostname.
- * @param maxProbePayloadSize maximum payload size for probe traffic. Defaults to the factory's
- *   built-in limit (4 KiB for the default factory). Set to `0` to use the factory's default
- *   and to `Int.MAX_VALUE` to disable the cap (tests only).
  */
 public class OpenRgbProbe(
     private val transportFactory: TransportFactory = SocketTransport.Factory.Default,
     private val clientName: String = "OpenRGB Remote (scan)",
-    maxProbePayloadSize: Int = 0,
 ) {
-    private val effectiveFactory: TransportFactory = when {
-        maxProbePayloadSize <= 0 -> transportFactory
-        maxProbePayloadSize == Int.MAX_VALUE -> SocketTransport.Factory
-        else -> object : TransportFactory {
-            override suspend fun connect(host: String, port: Int, connectTimeoutMillis: Int): PacketTransport =
-                withContext(Dispatchers.IO) {
-                    val socket = SocketConnector.connect(host, port, connectTimeoutMillis)
-                    SocketTransport.create(socket, maxPayloadSize = maxProbePayloadSize)
-                }
-        }
-    }
     /**
      * @return null if nothing accepts connections on the port, something else answered, or the
      *   server announced a payload exceeding the 4 KiB probe limit.
@@ -72,7 +57,7 @@ public class OpenRgbProbe(
     ): ProbeResult? {
         val transport: PacketTransport = try {
             withContext(Dispatchers.IO) {
-                effectiveFactory.connect(host, port, connectTimeoutMillis)
+                transportFactory.connect(host, port, connectTimeoutMillis)
             }
         } catch (e: CancellationException) {
             throw e

@@ -1,5 +1,6 @@
 package dev.eno2.openrgbremote.sdk.discovery
 
+import dev.eno2.openrgbremote.sdk.protocol.PacketHeader
 import dev.eno2.openrgbremote.sdk.protocol.PacketId
 import dev.eno2.openrgbremote.sdk.protocol.ProtocolConstants
 import dev.eno2.openrgbremote.sdk.testing.FakeOpenRgbServer
@@ -9,7 +10,6 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -157,20 +157,18 @@ class OversizedPayloadServer : AutoCloseable {
     }
 
     private fun handle(socket: Socket) {
-        val input = DataInputStream(socket.getInputStream())
-        val out = DataOutputStream(socket.getOutputStream())
+        val out = socket.getOutputStream()
         try {
-            // Read the incoming REQUEST_PROTOCOL_VERSION packet (16-byte header + 4-byte payload)
-            val hdr = ByteArray(ProtocolConstants.HEADER_SIZE)
-            input.readFully(hdr)
             // Write back a REQUEST_PROTOCOL_VERSION packet announcing 8 MiB payload but sending
             // no payload data. Uses PacketHeader.encode() for correct little-endian encoding.
             val reply = PacketHeader(0, PacketId.REQUEST_PROTOCOL_VERSION, ProtocolConstants.MAX_PACKET_SIZE).encode()
             out.write(reply)
             out.flush()
-            // Keep the socket open so the probe blocks waiting for the payload.
-            // The test thread ends when the coroutine times out.
-            try { input.readFully(ByteArray(1)) } catch (_: Exception) { /* client closed or test ended */ }
+            // Block until the probe has started reading (or the test times out and closes the socket).
+            // CountDownLatch.countDown() from the probe's side is not needed — simply blocking on
+            // readFully ensures the socket stays open long enough for the probe to process the header.
+            val buf = ByteArray(1)
+            try { socket.getInputStream().readFully(buf) } catch (_: Exception) { /* probe closed socket */ }
         } catch (_: Exception) {
         } finally {
             runCatching { socket.close() }
