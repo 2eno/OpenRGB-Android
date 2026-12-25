@@ -1,6 +1,7 @@
 package dev.eno2.openrgbremote.quick
 
 import android.app.AlarmManager
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.getSystemService
@@ -11,6 +12,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlarmManager
 import java.time.DayOfWeek
 import java.time.Instant
@@ -23,6 +25,8 @@ import kotlin.test.assertTrue
 
 /** Alarms against Robolectric's AlarmManager: one per enabled schedule, at the right time. */
 @RunWith(RobolectricTestRunner::class)
+// The real application syncs its empty database in the background, which would cancel the alarms of these tests.
+@Config(application = Application::class)
 class ScheduleAlarmsTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
