@@ -9,10 +9,9 @@ import dev.eno2.openrgbremote.sdk.testing.closedPort
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import java.io.DataInputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.net.Socket
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -88,6 +87,25 @@ class DiscoveryTest {
     }
 
     @Test
+    fun `probe rejects an oversized reply without waiting for its payload`() = runBlocking {
+        for (size in listOf(4 * 1024 + 1, ProtocolConstants.MAX_PACKET_SIZE)) {
+            ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+                thread(isDaemon = true) {
+                    runCatching {
+                        server.accept().use { socket ->
+                            // Announce the payload, never send it, and stay connected until the probe hangs up.
+                            socket.getOutputStream().write(PacketHeader(0, PacketId.REQUEST_PROTOCOL_VERSION, size).encode())
+                            socket.getInputStream().copyTo(OutputStream.nullOutputStream())
+                        }
+                    }
+                }
+                // A probe that accepts the header waits for the payload and ends in an unconfirmed (non-null) result.
+                assertNull(OpenRgbProbe().probe("127.0.0.1", server.localPort), "announced $size bytes")
+            }
+        }
+    }
+
+    @Test
     fun `scanner reports progress and findings`() = runBlocking {
         withTimeout(20_000) {
             FakeOpenRgbServer(6).use { server ->
@@ -99,83 +117,5 @@ class DiscoveryTest {
                 assertEquals(ScanEvent.Progress(3, 3), events.filterIsInstance<ScanEvent.Progress>().maxBy { it.scanned })
             }
         }
-    }
-
-    @Test
-    fun `probe rejects oversized payload without large allocation`() = runBlocking {
-        OversizedPayloadServer().use { server ->
-            val result = OpenRgbProbe().probe("127.0.0.1", server.port, replyTimeoutMillis = 500)
-            assertNull(result, "probe must return null when payload announces 8 MiB")
-        }
-    }
-
-    /**
-     * Verifies the fix in `probe rejects oversized payload` by disabling the 4 KiB cap.
-     *
-     * Without the cap the probe allocates 8 MiB and then hangs waiting for payload data
-     * (the server keeps the socket open), so `withTimeoutOrNull` fires and the probe returns
-     * a ProbeResult with `protocolVersion = null` — a **non-null** object. With the cap
-     * (the normal path) the probe rejects the header before allocating and returns null.
-     *
-     * This test is expected to fail when the fix is reverted, proving the earlier test
-     * was not actually checking the fix.
-     */
-    @Test
-    fun `probe with limit disabled returns ProbeResult on oversized payload (proves fix)`() = runBlocking {
-        OversizedPayloadServer().use { server ->
-            val result = OpenRgbProbe(maxProbePayloadSize = 0).probe(
-                "127.0.0.1",
-                server.port,
-                replyTimeoutMillis = 500,
-            )
-            assertNotNull(result, "with limit disabled probe must return a ProbeResult (protocolVersion = null)")
-            assertFalse(result.isConfirmed, "confirmed must be false because no valid reply arrived")
-        }
-    }
-}
-
-/**
- * A minimal server that accepts connections and replies to [PacketId.REQUEST_PROTOCOL_VERSION]
- * with a packet announcing an 8 MiB payload — but keeps the socket open and sends no payload
- * data. This simulates a hostile or broken host trying to force large allocations.
- *
- * The probe must detect the oversized announcement and reject it before reading any payload,
- * returning `null` without allocating memory or waiting for the nonexistent payload.
- */
-class OversizedPayloadServer : AutoCloseable {
-    private val serverSocket = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
-    val port: Int get() = serverSocket.localPort
-
-    init {
-        thread(isDaemon = true, name = "oversized-payload-server") {
-            while (!serverSocket.isClosed) {
-                val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
-                socket.tcpNoDelay = true
-                thread(isDaemon = true) { handle(socket) }
-            }
-        }
-    }
-
-    private fun handle(socket: Socket) {
-        val out = socket.getOutputStream()
-        try {
-            // Write back a REQUEST_PROTOCOL_VERSION packet announcing 8 MiB payload but sending
-            // no payload data. Uses PacketHeader.encode() for correct little-endian encoding.
-            val reply = PacketHeader(0, PacketId.REQUEST_PROTOCOL_VERSION, ProtocolConstants.MAX_PACKET_SIZE).encode()
-            out.write(reply)
-            out.flush()
-            // Block until the probe has started reading (or the test times out and closes the socket).
-            // CountDownLatch.countDown() from the probe's side is not needed — simply blocking on
-            // readFully ensures the socket stays open long enough for the probe to process the header.
-            val buf = ByteArray(1)
-            try { socket.getInputStream().readFully(buf) } catch (_: Exception) { /* probe closed socket */ }
-        } catch (_: Exception) {
-        } finally {
-            runCatching { socket.close() }
-        }
-    }
-
-    override fun close() {
-        runCatching { serverSocket.close() }
     }
 }

@@ -5,12 +5,9 @@ import dev.eno2.openrgbremote.sdk.protocol.ProtocolConstants
 import dev.eno2.openrgbremote.sdk.protocol.Requests
 import dev.eno2.openrgbremote.sdk.protocol.Responses
 import dev.eno2.openrgbremote.sdk.transport.PacketTransport
-import dev.eno2.openrgbremote.sdk.transport.SocketConnector
 import dev.eno2.openrgbremote.sdk.transport.SocketTransport
 import dev.eno2.openrgbremote.sdk.transport.TransportFactory
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** A server found by [OpenRgbProbe]. */
@@ -32,22 +29,16 @@ public data class ProbeResult(
  * Checks whether an OpenRGB SDK server listens on host:port by performing the first step of the
  * handshake. A plain TCP connect is not enough: many devices have random open ports.
  *
- * Probe replies are a protocol version plus short name strings; normal connections keep the full
- * 8 MiB protocol limit. The default [transportFactory] enforces a 4 KiB cap for probe traffic so
- * hostile hosts on a LAN scan cannot force large allocations.
- *
- * @param transportFactory factory producing the transport used for probing. The default instance
- *   applies a 4 KiB payload-size cap; pass a custom factory only when you need
- *   SSH-tunnelled or otherwise specialised connections (those should configure their own limits).
- * @param clientName name sent to protocol 6+ servers so they can echo back their hostname.
+ * Probed hosts are unknown, so the default transport only accepts small replies. A custom
+ * [transportFactory] has to limit the payload size itself.
  */
 public class OpenRgbProbe(
-    private val transportFactory: TransportFactory = SocketTransport.Factory.Default,
+    private val transportFactory: TransportFactory = SocketTransport.withMaxPayloadSize(MAX_REPLY_SIZE),
     private val clientName: String = "OpenRGB Remote (scan)",
 ) {
     /**
-     * @return null if nothing accepts connections on the port, something else answered, or the
-     *   server announced a payload exceeding the 4 KiB probe limit.
+     * @return null if nothing accepts connections on the port or something else answered
+     *   (including replies too large for a handshake), a [ProbeResult] otherwise.
      */
     public suspend fun probe(
         host: String,
@@ -56,9 +47,7 @@ public class OpenRgbProbe(
         replyTimeoutMillis: Long = 1_500,
     ): ProbeResult? {
         val transport: PacketTransport = try {
-            withContext(Dispatchers.IO) {
-                transportFactory.connect(host, port, connectTimeoutMillis)
-            }
+            transportFactory.connect(host, port, connectTimeoutMillis)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -94,5 +83,10 @@ public class OpenRgbProbe(
                 null // wrong magic or garbage: not an OpenRGB server
             }
         }
+    }
+
+    private companion object {
+        /** Handshake replies are a 4-byte version and short names; anything larger is not OpenRGB. */
+        const val MAX_REPLY_SIZE = 4 * 1024
     }
 }

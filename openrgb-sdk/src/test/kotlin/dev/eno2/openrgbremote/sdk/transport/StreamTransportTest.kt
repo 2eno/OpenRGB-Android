@@ -14,8 +14,11 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.OutputStream
 import java.io.SequenceInputStream
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -182,64 +185,49 @@ class StreamTransportTest {
         }
     }
 
-    /**
-     * Test (c.1) — custom maxPayloadSize rejects payloads within the 8 MiB range.
-     *
-     * A transport configured with a 4 KiB limit must reject a 1 MiB announcement before allocating.
-     */
     @Test
-    fun `transport with small maxPayloadSize rejects mid-range payloads before allocation`() = runBlocking {
-        // craftHeader writes only the 16-byte header — no payload buffer
-        val raw = craftHeader(0, PacketId.ACK, 1024 * 1024)
+    fun `custom payload limit is inclusive and does not affect the default`() = runBlocking {
+        fun transport(size: Int, limit: Int?): StreamTransport {
+            val input = ByteArrayInputStream(buildPacketBytes(0, PacketId.ACK, size))
+            return if (limit == null) {
+                StreamTransport(input, NullOutputStream(), onClose = {})
+            } else {
+                StreamTransport(input, NullOutputStream(), onClose = {}, maxPayloadSize = limit)
+            }
+        }
 
-        val tr = StreamTransport(
-            eofStream(raw),
-            NullOutputStream(),
-            onClose = {},
-            isAlive = { true },
-            maxPayloadSize = 4096,
-        )
+        assertEquals(4096, transport(4096, limit = 4096).receive().payload.size)
+        assertFailsWith<ProtocolException> { transport(4097, limit = 4096).receive() }
+        assertEquals(1024 * 1024, transport(1024 * 1024, limit = null).receive().payload.size)
+    }
 
-        withTimeout(3_000) {
-            try {
-                tr.receive()
-                assertTrue(false, "receive() should have thrown ProtocolException")
-            } catch (_: ProtocolException) {
-                // expected — payload size exceeds the transport's 4 KiB limit
+    @Test
+    fun `default socket connections accept payloads above the probe limit`() = runBlocking {
+        val size = 1024 * 1024
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            thread(isDaemon = true) {
+                runCatching { server.accept().use { it.getOutputStream().write(buildPacketBytes(0, PacketId.ACK, size)) } }
+            }
+            SocketTransport.connect("127.0.0.1", server.localPort, 1_000).use { transport ->
+                assertEquals(size, withTimeout(5_000) { transport.receive() }.payload.size)
             }
         }
     }
 
     /**
-     * Test (c.2) — payloads within the custom maxPayloadSize still round-trip normally.
-     */
-    @Test
-    fun `transport with small maxPayloadSize still accepts payloads up to the limit`() = runBlocking {
-        val payload = ByteArray(2048) { it.toByte() }
-        val pkt = Packet(42, PacketId.ACK, payload)
-        val bytes = pkt.encode()
-
-        val tr = StreamTransport(
-            eofStream(bytes),
-            NullOutputStream(),
-            onClose = {},
-            isAlive = { true },
-            maxPayloadSize = 4096,
-        )
-
-        val received = receiveWithTimeout(tr, 3_000)
-        assertEquals(42, received.deviceId)
-        assertEquals(PacketId.ACK, received.packetId)
-        assertTrue(received.payload contentEquals payload)
-    }
-
-    /**
      * Build a raw 16-byte header with given (deviceId, packetId, payloadSize) without allocating
-     * any payload buffer. Uses little-endian encoding as per the protocol.
+     * any payload buffer.
      */
     private fun craftHeader(deviceId: Int, packetId: Int, payloadSize: Int): ByteArray {
-        val header = PacketHeader(deviceId, packetId, payloadSize)
-        return header.encode()
+        val out = ByteArrayOutputStream(16)
+        val stream = java.io.DataOutputStream(out)
+        // Write magic "ORGB"
+        for (i in 0..3) stream.writeByte(ProtocolConstants.MAGIC[i].toInt())
+        stream.writeInt(deviceId)
+        stream.writeInt(packetId)
+        stream.writeInt(payloadSize)
+        stream.flush()
+        return out.toByteArray()
     }
 
     /**
