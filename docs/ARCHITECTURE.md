@@ -82,7 +82,8 @@ continuing on wrong assumptions.
 * **v0–5:** `pkt_dev_id` is the list index. After `DEVICE_LIST_UPDATED` the indices are invalid
   immediately: commands are dropped until the list has been reloaded completely.
 * **v6:** unique IDs. Only the ID diff is reconciled; new devices are loaded, removed ones dropped,
-  unchanged ones keep their state (kept current via `SIGNALUPDATE`).
+  unchanged ones keep their state (kept current via `SIGNALUPDATE`). An unreadable `SIGNALUPDATE`
+  re-fetches the affected device, a manual refresh re-fetches all devices.
 * Bursts during hardware detection are debounced (default 250 ms).
 * A heartbeat (`REQUEST_CONTROLLER_COUNT` every 15 s) detects hanging connections, for example
   when the PC goes to standby, and reconciles missed list changes.

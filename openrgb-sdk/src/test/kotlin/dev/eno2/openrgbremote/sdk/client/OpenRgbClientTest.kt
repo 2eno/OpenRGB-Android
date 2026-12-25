@@ -3,6 +3,7 @@ package dev.eno2.openrgbremote.sdk.client
 import dev.eno2.openrgbremote.sdk.testing.FakeOpenRgbServer
 import dev.eno2.openrgbremote.sdk.testing.GarbageServer
 import dev.eno2.openrgbremote.sdk.testing.closedPort
+import dev.eno2.openrgbremote.sdk.model.ColorArray
 import dev.eno2.openrgbremote.sdk.model.DeviceMode
 import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
 import dev.eno2.openrgbremote.sdk.protocol.DeviceCodec
@@ -331,8 +332,8 @@ class OpenRgbClientTest {
         assertFailsWith<IllegalStateException> { client.connect() }
     }
 
-    /** Holds back the next packet with [packetId] until [release] completes. */
-    private class HeldSend(val packetId: Int) {
+    /** Holds back the next packet with [packetId] (and [deviceId], if set) until [release] completes. */
+    private class HeldSend(val packetId: Int, val deviceId: Int?) {
         val reached = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
     }
@@ -345,7 +346,9 @@ class OpenRgbClientTest {
             object : PacketTransport by real {
                 override suspend fun send(packet: Packet) {
                     val held = heldSend.get()
-                    if (held != null && held.packetId == packet.packetId && heldSend.compareAndSet(held, null)) {
+                    if (held != null && held.packetId == packet.packetId &&
+                        (held.deviceId == null || held.deviceId == packet.deviceId) && heldSend.compareAndSet(held, null)
+                    ) {
                         held.reached.complete(Unit)
                         held.release.await()
                     }
@@ -357,8 +360,13 @@ class OpenRgbClientTest {
     }
 
     /** Runs [command], keeps its [packetId] packet from being sent until [meanwhile] finished, and expects success. */
-    private suspend fun overlap(packetId: Int, command: suspend () -> Boolean, meanwhile: suspend () -> Unit) = coroutineScope {
-        val held = HeldSend(packetId)
+    private suspend fun overlap(
+        packetId: Int,
+        command: suspend () -> Boolean,
+        deviceId: Int? = null,
+        meanwhile: suspend () -> Unit,
+    ) = coroutineScope {
+        val held = HeldSend(packetId, deviceId)
         heldSend.set(held)
         val result = async { command() }
         held.reached.await()
@@ -487,5 +495,114 @@ class OpenRgbClientTest {
 
         assertEquals(0x112233, client.devices.value[0].colors.rgbAt(0))
         assertEquals(0, client.devices.value[0].activeModeIndex)
+    }
+
+    /** Changes all colors of a device on the server without notifying the clients. */
+    private fun FakeOpenRgbServer.changeSilently(deviceId: Int, color: Int) {
+        devices = devices.map { device ->
+            if (device.id != deviceId) device else device.copy(colors = ColorArray.of(IntArray(device.ledCount) { color }))
+        }
+    }
+
+    private fun FakeOpenRgbServer.dataRequestIds() = packets(PacketId.REQUEST_CONTROLLER_DATA).map { it.deviceId }
+
+    @Test
+    fun `malformed SIGNALUPDATE re-fetches only the affected device`() = test {
+        val server = server(6)
+        val client = client(server.port)
+        client.connect()
+        val requestsBefore = server.dataRequestIds().size
+
+        server.changeSilently(200, 0x112233)
+        server.broadcast(Packet(200, PacketId.RGBCONTROLLER_SIGNALUPDATE, ByteArray(3)))
+
+        eventually("corrected colors") { client.device(200)?.colors?.rgbAt(0) == 0x112233 }
+        assertEquals(listOf(200), server.dataRequestIds().drop(requestsBefore))
+
+        // The device is in sync again, so later list changes use the cheap path.
+        server.devices = server.devices + FakeOpenRgbServer.device(300, "Hot-plugged", 2)
+        server.broadcastDeviceListUpdated()
+        eventually("new device") { client.device(300) != null }
+        assertEquals(listOf(200, 300), server.dataRequestIds().drop(requestsBefore))
+    }
+
+    @Test
+    fun `a burst of malformed SIGNALUPDATEs is debounced`() = test {
+        val server = server(6)
+        val client = client(server.port, fastConfig.copy(deviceListDebounceMillis = 500))
+        client.connect()
+        val requestsBefore = server.dataRequestIds().size
+
+        server.changeSilently(200, 0x112233)
+        repeat(20) { server.broadcast(Packet(200, PacketId.RGBCONTROLLER_SIGNALUPDATE, ByteArray(3))) }
+
+        eventually("corrected colors") { client.device(200)?.colors?.rgbAt(0) == 0x112233 }
+        delay(700)
+        assertEquals(listOf(200), server.dataRequestIds().drop(requestsBefore))
+    }
+
+    @Test
+    fun `refreshDevices re-fetches known devices on protocol 6`() = test {
+        val server = server(6)
+        val client = client(server.port)
+        client.connect()
+
+        server.changeSilently(100, 0x112233)
+        server.changeSilently(200, 0x445566)
+        val refreshed = client.refreshDevices()
+
+        assertEquals(listOf(0x112233, 0x445566), refreshed.map { it.colors.rgbAt(0) })
+        assertEquals(refreshed, client.devices.value)
+    }
+
+    @Test
+    fun `refreshDevices keeps a listed device whose data request is not answered`() = test {
+        val server = server(6)
+        val client = client(server.port, fastConfig.copy(requestTimeoutMillis = 500))
+        client.connect()
+        server.silentDeviceId = 100
+
+        assertEquals(listOf(100, 200), client.refreshDevices().map { it.id })
+
+        // The device could not be synchronized, so the next reload tries again.
+        server.silentDeviceId = null
+        server.changeSilently(100, 0x112233)
+        server.broadcastDeviceListUpdated()
+        eventually("late resync") { client.device(100)?.colors?.rgbAt(0) == 0x112233 }
+    }
+
+    @Test
+    fun `SIGNALUPDATE for a known device survives fetching a new device`() = test {
+        val server = server(6)
+        val client = holdingClient(server.port)
+        client.connect()
+        server.devices = server.devices + FakeOpenRgbServer.device(300, "Hot-plugged", 2)
+
+        val reload: suspend () -> Boolean = {
+            server.broadcastDeviceListUpdated()
+            client.devices.first { it.size == 3 }
+            true
+        }
+        overlap(PacketId.REQUEST_CONTROLLER_DATA, reload, deviceId = 300) {
+            client.updateLeds(100, IntArray(8) { 0x112233 })
+            eventually("color echo") { client.device(100)?.colors?.rgbAt(0) == 0x112233 }
+        }
+
+        assertEquals(listOf(100, 200, 300), client.devices.value.map { it.id })
+        assertEquals(0x112233, client.device(100)?.colors?.rgbAt(0))
+    }
+
+    @Test
+    fun `SIGNALUPDATE for a re-fetched device survives fetching the remaining devices`() = test {
+        val server = server(6)
+        val client = holdingClient(server.port)
+        client.connect()
+
+        overlap(PacketId.REQUEST_CONTROLLER_DATA, { client.refreshDevices().size == 2 }, deviceId = 200) {
+            client.updateLeds(100, IntArray(8) { 0x112233 })
+            eventually("color echo") { client.device(100)?.colors?.rgbAt(0) == 0x112233 }
+        }
+
+        assertEquals(0x112233, client.device(100)?.colors?.rgbAt(0))
     }
 }

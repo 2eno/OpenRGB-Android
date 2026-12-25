@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -86,6 +87,9 @@ public class OpenRgbClient(
     private val pending = AtomicReference<PendingReply?>(null)
     private val closedSignal = CompletableDeferred<ConnectionError?>()
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
+
+    /** Known devices whose local state missed a change; the next list reload fetches them again. */
+    private val staleDevices: MutableSet<Int> = ConcurrentHashMap.newKeySet()
     private val ackWindows = ConcurrentHashMap<Int, MutableStateFlow<Int>>()
     private val serverExtras = AtomicReference(ServerExtras())
 
@@ -181,10 +185,10 @@ public class OpenRgbClient(
     // Device list
     // ------------------------------------------------------------------------------------
 
-    /** Re-synchronizes the device list with the server and returns it. */
+    /** Re-synchronizes the device list and the state of every device with the server and returns it. */
     public suspend fun refreshDevices(): List<OpenRgbDevice> {
         ensureConnected()
-        return requestMutex.withLock { reloadDeviceList() }
+        return requestMutex.withLock { reloadDeviceList(refetchKnown = true) }
     }
 
     /** Re-requests the description of one device (e.g. after a mode change on protocol < 6). */
@@ -200,7 +204,14 @@ public class OpenRgbClient(
 
     public fun device(deviceId: Int): OpenRgbDevice? = _devices.value.firstOrNull { it.id == deviceId }
 
-    private suspend fun reloadDeviceList(): List<OpenRgbDevice> {
+    /**
+     * Loads the device list; the caller must hold [requestMutex].
+     *
+     * Protocol 6+: ids are stable and SIGNALUPDATE keeps known devices fresh, so only new and
+     * [staleDevices] are fetched unless [refetchKnown] is set. Fetching suspends while updates for
+     * known devices keep arriving, so the result is built from their entries at the end.
+     */
+    private suspend fun reloadDeviceList(refetchKnown: Boolean = false): List<OpenRgbDevice> {
         val version = protocolVersion
         if (!ProtocolFeatures.hasUniqueIds(version)) {
             indicesValid = false
@@ -208,19 +219,38 @@ public class OpenRgbClient(
         }
         val countReply = exchange(Requests.requestControllerCount(), PacketId.REQUEST_CONTROLLER_COUNT, null, config.requestTimeoutMillis)
         val ids = Responses.controllerIds(countReply, version)
-        val existing = _devices.value.associateBy { it.id }
-        val result = ArrayList<OpenRgbDevice>(ids.size)
+        val added = HashMap<Int, OpenRgbDevice>()
         ids.forEachIndexed { index, id ->
-            // Protocol 6+: ids are stable, unchanged devices keep their state (SIGNALUPDATE keeps them fresh).
-            val known = if (ProtocolFeatures.hasUniqueIds(version)) existing[id] else null
-            val device = known?.copy(index = index) ?: fetchDevice(id, index)
-            if (device != null) result += device
+            if (device(id) == null) {
+                fetchDevice(id, index)?.let { added[id] = it }
+            } else if (refetchKnown || id in staleDevices) {
+                refetchDevice(id, index)
+            }
         }
-        _devices.value = result
+        val result = _devices.updateAndGet { list ->
+            val known = list.associateBy { it.id }
+            ids.mapIndexedNotNull { index, id -> (known[id] ?: added[id])?.copy(index = index) }
+        }
         indicesValid = true
-        ackWindows.keys.retainAll(result.map { it.id }.toSet())
+        val currentIds = result.map { it.id }.toSet()
+        ackWindows.keys.retainAll(currentIds)
+        staleDevices.retainAll(currentIds)
         _events.tryEmit(ClientEvent.DevicesRefreshed(result.size))
         return result
+    }
+
+    /** Replaces a known device right away, so later updates apply to the new entry. Without a reply it stays stale. */
+    private suspend fun refetchDevice(id: Int, index: Int) {
+        staleDevices.remove(id) // before the request: an update missed from now on marks it again
+        var synced = false
+        try {
+            fetchDevice(id, index)?.let {
+                replaceDevice(it)
+                synced = true
+            }
+        } finally {
+            if (!synced) staleDevices.add(id)
+        }
     }
 
     private suspend fun fetchDevice(id: Int, index: Int): OpenRgbDevice? {
@@ -507,7 +537,8 @@ public class OpenRgbClient(
         val update = try {
             Responses.signalUpdate(packet, protocolVersion, index)
         } catch (e: ProtocolException) {
-            // Do not kill the connection for one bad notification; resync instead.
+            // Do not kill the connection for one bad notification; re-fetch the device instead.
+            staleDevices.add(packet.deviceId)
             refreshRequests.trySend(Unit)
             return
         }

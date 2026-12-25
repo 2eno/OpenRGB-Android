@@ -82,7 +82,8 @@ Client die Verbindung neu auf, statt mit falschen Annahmen weiterzuarbeiten.
 * **v0–5:** `pkt_dev_id` ist der Listenindex. Nach `DEVICE_LIST_UPDATED` werden die Indizes sofort
   ungültig: Befehle werden verworfen, bis die Liste komplett neu geladen ist.
 * **v6:** Unique-IDs. Es wird nur der ID-Diff abgeglichen; neue Geräte werden geladen, entfernte
-  verworfen, unveränderte behalten ihren Zustand (über `SIGNALUPDATE` aktuell gehalten).
+  verworfen, unveränderte behalten ihren Zustand (über `SIGNALUPDATE` aktuell gehalten). Ein nicht
+  lesbares `SIGNALUPDATE` lädt das betroffene Gerät neu, manuelles Aktualisieren alle Geräte.
 * Bursts während der Hardware-Erkennung werden entprellt (Standard 250 ms).
 * Ein Heartbeat (`REQUEST_CONTROLLER_COUNT` alle 15 s) erkennt hängende Verbindungen, etwa wenn
   der PC in den Standby geht, und gleicht verpasste Listenänderungen ab.
