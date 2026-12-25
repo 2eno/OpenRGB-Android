@@ -13,10 +13,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowAlarmManager
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** Alarms against Robolectric's AlarmManager: one per enabled schedule, at the right time. */
@@ -38,6 +40,11 @@ class ScheduleAlarmsTest {
     private fun ShadowAlarmManager.ScheduledAlarm.scheduleId() = shadowOf(operation).savedIntent.getLongExtra(ScheduleReceiver.EXTRA_ID, -1)
 
     private fun scheduledIds() = shadow.scheduledAlarms.map { it.scheduleId() }.toSet()
+
+    private fun at(hour: Int, minute: Int) = now.withHour(hour).withMinute(minute)
+
+    private fun triggerOf(id: Long): ZonedDateTime =
+        Instant.ofEpochMilli(shadow.scheduledAlarms.single { it.scheduleId() == id }.triggerAtMs).atZone(now.zone)
 
     @Test
     fun `one inexact wake-up alarm per enabled schedule at its next time`() {
@@ -64,6 +71,71 @@ class ScheduleAlarmsTest {
         alarms.sync(listOf(a.copy(enabled = false), b), now)
         assertEquals(setOf(2L), scheduledIds())
         alarms.sync(emptyList(), now)
+        assertTrue(shadow.scheduledAlarms.isEmpty())
+    }
+
+    @Test
+    fun `sync after a process restart keeps an undelivered occurrence inside its window`() {
+        val daily = schedule(1, LocalTime.of(7, 0), DayOfWeek.entries.toSet())
+        val sameTime = daily.copy(id = 2)
+        alarms.sync(listOf(daily, sameTime), now)
+
+        ScheduleAlarms(context).sync(listOf(daily, sameTime), at(7, 3))
+        assertEquals(at(7, 0), triggerOf(1))
+        assertEquals(at(7, 0), triggerOf(2))
+
+        // Past the window the occurrence is given up.
+        ScheduleAlarms(context).sync(listOf(daily, sameTime), at(7, 11))
+        assertEquals(at(7, 0).plusDays(1), triggerOf(1))
+    }
+
+    @Test
+    fun `a delivered occurrence is not run again`() {
+        val daily = schedule(1, LocalTime.of(7, 0), DayOfWeek.entries.toSet())
+        alarms.sync(listOf(daily), now)
+
+        assertTrue(ScheduleAlarms(context).deliver(daily, at(7, 2)))
+        assertEquals(at(7, 0).plusDays(1), triggerOf(1))
+
+        val restarted = ScheduleAlarms(context)
+        restarted.sync(listOf(daily), at(7, 3))
+        assertEquals(at(7, 0).plusDays(1), triggerOf(1))
+        // A sync racing with the delivery may have re-armed the alarm, so it can fire twice.
+        assertFalse(restarted.deliver(daily, at(7, 3)))
+        assertTrue(restarted.deliver(daily, at(7, 0).plusDays(1)))
+    }
+
+    @Test
+    fun `a new, edited or re-enabled schedule whose time has just passed waits for its next day`() {
+        val everyDay = DayOfWeek.entries.toSet()
+        val edited = schedule(1, LocalTime.of(7, 0), everyDay)
+        val movedDay = schedule(2, LocalTime.of(7, 0), everyDay)
+        val toggled = schedule(3, LocalTime.of(7, 0), everyDay)
+        alarms.sync(listOf(edited, movedDay, toggled), now)
+        alarms.sync(listOf(edited, movedDay, toggled.copy(enabled = false)), at(7, 1))
+
+        ScheduleAlarms(context).sync(
+            listOf(
+                edited.copy(time = LocalTime.of(7, 2)),
+                movedDay.copy(days = setOf(DayOfWeek.WEDNESDAY)),
+                toggled,
+                schedule(4, LocalTime.of(7, 1), everyDay),
+            ),
+            at(7, 3),
+        )
+        assertEquals(at(7, 2).plusDays(1), triggerOf(1))
+        assertEquals(at(7, 0).plusDays(2), triggerOf(2))
+        assertEquals(at(7, 0).plusDays(1), triggerOf(3))
+        assertEquals(at(7, 1).plusDays(1), triggerOf(4))
+    }
+
+    @Test
+    fun `disabling or deleting cancels an undelivered occurrence after a process restart`() {
+        val a = schedule(1, LocalTime.of(7, 0), DayOfWeek.entries.toSet())
+        val b = a.copy(id = 2)
+        alarms.sync(listOf(a, b), now)
+
+        ScheduleAlarms(context).sync(listOf(a.copy(enabled = false)), at(7, 3))
         assertTrue(shadow.scheduledAlarms.isEmpty())
     }
 

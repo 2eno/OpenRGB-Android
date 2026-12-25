@@ -249,7 +249,9 @@ Profile und Effekte kommen als weitere Tabs hinzu, sobald sie umgesetzt sind.
   aus“). Sie nutzen `AlarmManager.setWindow(RTC_WAKEUP)` mit 10-Minuten-Fenster: keine Berechtigung
   für exakte Alarme nötig, und WorkManager würde die Uhrzeit gar nicht garantieren. Ein
   `BroadcastReceiver` (`goAsync`) führt die Aktion aus und plant das nächste Vorkommen; nach
-  Neustart, Uhrzeit- oder Zeitzonenwechsel und App-Update werden alle Alarme neu aufgebaut. Der
+  Neustart, Uhrzeit- oder Zeitzonenwechsel und App-Update werden alle Alarme neu aufgebaut. Das
+  geplante Vorkommen bleibt bis zur Zustellung gespeichert, damit ein Neuaufbau innerhalb des
+  10-Minuten-Fensters keine fällige Ausführung überspringt. Der
   nächste Auslösezeitpunkt wird mit `ZonedDateTime` berechnet, Sommerzeit-Lücken verschieben die
   Zeit auf die nächste gültige Minute.
 * **Effekt-Service** (`EffectService`, Typ `connectedDevice`, bei Musik zusätzlich `microphone`)
