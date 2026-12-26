@@ -1,11 +1,18 @@
 package dev.eno2.openrgbremote.sdk.discovery
 
+import dev.eno2.openrgbremote.sdk.protocol.PacketHeader
+import dev.eno2.openrgbremote.sdk.protocol.PacketId
+import dev.eno2.openrgbremote.sdk.protocol.ProtocolConstants
 import dev.eno2.openrgbremote.sdk.testing.FakeOpenRgbServer
 import dev.eno2.openrgbremote.sdk.testing.GarbageServer
 import dev.eno2.openrgbremote.sdk.testing.closedPort
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -77,6 +84,25 @@ class DiscoveryTest {
     fun `closed ports and other services are not reported`() = runBlocking {
         assertNull(OpenRgbProbe().probe("127.0.0.1", closedPort()))
         GarbageServer().use { assertNull(OpenRgbProbe().probe("127.0.0.1", it.port)) }
+    }
+
+    @Test
+    fun `probe rejects an oversized reply without waiting for its payload`() = runBlocking {
+        for (size in listOf(4 * 1024 + 1, ProtocolConstants.MAX_PACKET_SIZE)) {
+            ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+                thread(isDaemon = true) {
+                    runCatching {
+                        server.accept().use { socket ->
+                            // Announce the payload, never send it, and stay connected until the probe hangs up.
+                            socket.getOutputStream().write(PacketHeader(0, PacketId.REQUEST_PROTOCOL_VERSION, size).encode())
+                            socket.getInputStream().copyTo(OutputStream.nullOutputStream())
+                        }
+                    }
+                }
+                // A probe that accepts the header waits for the payload and ends in an unconfirmed (non-null) result.
+                assertNull(OpenRgbProbe().probe("127.0.0.1", server.localPort), "announced $size bytes")
+            }
+        }
     }
 
     @Test

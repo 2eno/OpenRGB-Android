@@ -3,6 +3,7 @@ package dev.eno2.openrgbremote.sdk.transport
 import dev.eno2.openrgbremote.sdk.protocol.Packet
 import dev.eno2.openrgbremote.sdk.protocol.PacketHeader
 import dev.eno2.openrgbremote.sdk.protocol.ProtocolConstants
+import dev.eno2.openrgbremote.sdk.protocol.ProtocolException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -25,13 +26,15 @@ import kotlin.coroutines.resumeWithException
  * sockets ([SocketTransport]) and for SSH tunnels, which hand out channel streams.
  *
  * [onClose] must unblock a reader stuck in the input stream (closing the socket or the channel
- * does); [isAlive] reports whether the underlying connection still exists.
+ * does); [isAlive] reports whether the underlying connection still exists. Packets announcing more
+ * than [maxPayloadSize] bytes are rejected before anything is allocated for them.
  */
 public open class StreamTransport(
     input: InputStream,
     private val output: OutputStream,
     private val onClose: () -> Unit,
     private val isAlive: () -> Boolean = { true },
+    private val maxPayloadSize: Int = ProtocolConstants.MAX_PACKET_SIZE,
 ) : PacketTransport {
     private val input = DataInputStream(BufferedInputStream(input, 64 * 1024))
     private val writeLock = Mutex()
@@ -85,6 +88,9 @@ public open class StreamTransport(
             throw EOFException("Server closed the connection")
         }
         val header = PacketHeader.decode(headerBytes)
+        if (header.payloadSize > maxPayloadSize) {
+            throw ProtocolException("Payload of ${header.payloadSize} bytes exceeds the limit of $maxPayloadSize")
+        }
         val payload = if (header.payloadSize == 0) Packet.EMPTY else ByteArray(header.payloadSize).also { input.readFully(it) }
         return Packet(header.deviceId, header.packetId, payload)
     }
@@ -106,7 +112,7 @@ public open class StreamTransport(
  * reason about. `TCP_NODELAY` is enabled because LED frames are small and latency-sensitive;
  * Nagle's algorithm would otherwise delay frames by up to 200 ms.
  */
-public class SocketTransport private constructor(socket: Socket) : StreamTransport(
+public class SocketTransport private constructor(socket: Socket, maxPayloadSize: Int) : StreamTransport(
     input = socket.getInputStream(),
     output = socket.getOutputStream(),
     // Closing the socket unblocks a reader stuck in readFully().
@@ -115,12 +121,20 @@ public class SocketTransport private constructor(socket: Socket) : StreamTranspo
         runCatching { socket.close() }
     },
     isAlive = { !socket.isClosed },
+    maxPayloadSize = maxPayloadSize,
 ) {
     public companion object Factory : TransportFactory {
         override suspend fun connect(host: String, port: Int, connectTimeoutMillis: Int): PacketTransport =
+            connect(host, port, connectTimeoutMillis, ProtocolConstants.MAX_PACKET_SIZE)
+
+        /** A factory whose transports reject packets with more than [maxPayloadSize] payload bytes. */
+        internal fun withMaxPayloadSize(maxPayloadSize: Int): TransportFactory =
+            TransportFactory { host, port, timeout -> connect(host, port, timeout, maxPayloadSize) }
+
+        private suspend fun connect(host: String, port: Int, connectTimeoutMillis: Int, maxPayloadSize: Int): PacketTransport =
             withContext(Dispatchers.IO) {
                 // Resolves (DNS) and connects inside the IO context, trying every address.
-                SocketTransport(SocketConnector.connect(host, port, connectTimeoutMillis))
+                SocketTransport(SocketConnector.connect(host, port, connectTimeoutMillis), maxPayloadSize)
             }
     }
 }

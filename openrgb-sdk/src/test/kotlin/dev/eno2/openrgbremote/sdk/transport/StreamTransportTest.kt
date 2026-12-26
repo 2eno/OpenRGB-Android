@@ -14,8 +14,11 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.OutputStream
 import java.io.SequenceInputStream
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -178,6 +181,35 @@ class StreamTransportTest {
                 assertTrue(false, "receive() should have thrown ProtocolException")
             } catch (_: ProtocolException) {
                 // expected — decode rejected payload size exceeding MAX_PACKET_SIZE
+            }
+        }
+    }
+
+    @Test
+    fun `custom payload limit is inclusive and does not affect the default`() = runBlocking {
+        fun transport(size: Int, limit: Int?): StreamTransport {
+            val input = ByteArrayInputStream(buildPacketBytes(0, PacketId.ACK, size))
+            return if (limit == null) {
+                StreamTransport(input, NullOutputStream(), onClose = {})
+            } else {
+                StreamTransport(input, NullOutputStream(), onClose = {}, maxPayloadSize = limit)
+            }
+        }
+
+        assertEquals(4096, transport(4096, limit = 4096).receive().payload.size)
+        assertFailsWith<ProtocolException> { transport(4097, limit = 4096).receive() }
+        assertEquals(1024 * 1024, transport(1024 * 1024, limit = null).receive().payload.size)
+    }
+
+    @Test
+    fun `default socket connections accept payloads above the probe limit`() = runBlocking {
+        val size = 1024 * 1024
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            thread(isDaemon = true) {
+                runCatching { server.accept().use { it.getOutputStream().write(buildPacketBytes(0, PacketId.ACK, size)) } }
+            }
+            SocketTransport.connect("127.0.0.1", server.localPort, 1_000).use { transport ->
+                assertEquals(size, withTimeout(5_000) { transport.receive() }.payload.size)
             }
         }
     }

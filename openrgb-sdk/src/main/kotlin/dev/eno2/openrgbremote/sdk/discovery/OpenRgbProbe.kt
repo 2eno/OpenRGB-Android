@@ -28,14 +28,17 @@ public data class ProbeResult(
 /**
  * Checks whether an OpenRGB SDK server listens on host:port by performing the first step of the
  * handshake. A plain TCP connect is not enough: many devices have random open ports.
+ *
+ * Probed hosts are unknown, so the default transport only accepts small replies. A custom
+ * [transportFactory] has to limit the payload size itself.
  */
 public class OpenRgbProbe(
-    private val transportFactory: TransportFactory = SocketTransport.Factory,
+    private val transportFactory: TransportFactory = SocketTransport.withMaxPayloadSize(MAX_REPLY_SIZE),
     private val clientName: String = "OpenRGB Remote (scan)",
 ) {
     /**
-     * @return null if nothing accepts connections on the port or something else answered,
-     *   a [ProbeResult] otherwise.
+     * @return null if nothing accepts connections on the port or something else answered
+     *   (including replies too large for a handshake), a [ProbeResult] otherwise.
      */
     public suspend fun probe(
         host: String,
@@ -80,5 +83,10 @@ public class OpenRgbProbe(
                 null // wrong magic or garbage: not an OpenRGB server
             }
         }
+    }
+
+    private companion object {
+        /** Handshake replies are a 4-byte version and short names; anything larger is not OpenRGB. */
+        const val MAX_REPLY_SIZE = 4 * 1024
     }
 }
