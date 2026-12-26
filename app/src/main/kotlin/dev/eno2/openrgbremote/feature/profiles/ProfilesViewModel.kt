@@ -31,6 +31,7 @@ sealed interface ProfilesMessage {
     data class Imported(val count: Int) : ProfilesMessage
     data class ImportFailed(val error: ProfileImportError) : ProfilesMessage
     data object ImportUnreadable : ProfilesMessage
+    data object ImportTooLarge : ProfilesMessage
     data object Exported : ProfilesMessage
     data object ExportFailed : ProfilesMessage
     data object NothingToExport : ProfilesMessage
@@ -98,16 +99,15 @@ class ProfilesViewModel @Inject constructor(
         message.value = if (success) ProfilesMessage.Exported else ProfilesMessage.ExportFailed
     }
 
-    /** [json] is null when the chosen file could not be read. */
-    fun import(json: String?) {
-        if (json == null) {
-            message.value = ProfilesMessage.ImportUnreadable
-            return
-        }
-        viewModelScope.launch {
-            message.value = when (val result = importProfiles(json)) {
-                is ImportProfilesResult.Imported -> ProfilesMessage.Imported(result.count)
-                is ImportProfilesResult.Failed -> ProfilesMessage.ImportFailed(result.error)
+    fun import(file: ImportFile) {
+        when (file) {
+            ImportFile.Unreadable -> message.value = ProfilesMessage.ImportUnreadable
+            ImportFile.TooLarge -> message.value = ProfilesMessage.ImportTooLarge
+            is ImportFile.Content -> viewModelScope.launch {
+                message.value = when (val result = importProfiles(file.json)) {
+                    is ImportProfilesResult.Imported -> ProfilesMessage.Imported(result.count)
+                    is ImportProfilesResult.Failed -> ProfilesMessage.ImportFailed(result.error)
+                }
             }
         }
     }

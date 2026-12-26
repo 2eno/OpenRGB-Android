@@ -36,7 +36,11 @@ import dev.eno2.openrgbremote.sdk.model.ModeFlags
 import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
 import dev.eno2.openrgbremote.sdk.model.Zone
 import dev.eno2.openrgbremote.sdk.model.ZoneType
+import java.util.concurrent.Executors
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlin.test.assertNotNull
+import kotlin.test.assertNotEquals
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -236,5 +240,23 @@ class ProfileTest {
 
         assertEquals(static, ProfileRenderer.still(static.copy(animation = ProfileAnimation(EffectId.BREATHING))))
         assertEquals(static, ProfileRenderer.still(static))
+    }
+
+    @Test
+    fun `import decodes on the injected dispatcher, not the caller's`() = runTest {
+        var decodeThread: Thread? = null
+        val codec = object : ProfileCodec {
+            override fun encode(profiles: List<Profile>) = ""
+            override fun decode(json: String): ProfileDecodeResult {
+                decodeThread = Thread.currentThread()
+                return ProfileDecodeResult.Failure(ProfileImportError.NOT_JSON)
+            }
+        }
+        val repo = FakeProfileRepository()
+        val callerThread = Thread.currentThread()
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
+            ImportProfiles(repo, codec, SaveProfile(repo), dispatcher)("{}")
+        }
+        assertNotEquals(callerThread, assertNotNull(decodeThread))
     }
 }

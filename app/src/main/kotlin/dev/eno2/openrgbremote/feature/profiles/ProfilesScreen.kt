@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
@@ -73,15 +74,13 @@ import dev.eno2.openrgbremote.core.designsystem.component.SectionHeader
 import dev.eno2.openrgbremote.core.designsystem.component.icon
 import dev.eno2.openrgbremote.core.domain.model.DeviceKey
 import dev.eno2.openrgbremote.core.domain.model.Profile
+import java.text.NumberFormat
 import dev.eno2.openrgbremote.core.domain.repository.ProfileImportError
 import dev.eno2.openrgbremote.ui.common.LoadingRow
 import dev.eno2.openrgbremote.feature.effects.effectNameRes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/** Imports larger than this are certainly not profile files. */
-private const val MAX_IMPORT_BYTES = 1_000_000
 
 @Composable
 fun ProfilesRoute(onEdit: (Long) -> Unit, viewModel: ProfilesViewModel = hiltViewModel()) {
@@ -122,22 +121,10 @@ fun ProfilesRoute(onEdit: (Long) -> Unit, viewModel: ProfilesViewModel = hiltVie
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val text = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            // Manual loop: InputStream.readNBytes needs API 33.
-                            val out = java.io.ByteArrayOutputStream()
-                            val buffer = ByteArray(8192)
-                            while (out.size() <= MAX_IMPORT_BYTES) {
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                out.write(buffer, 0, read)
-                            }
-                            if (out.size() > MAX_IMPORT_BYTES) null else out.toString(Charsets.UTF_8.name())
-                        }
-                    }.getOrNull()
+                val file = withContext(Dispatchers.IO) {
+                    readImportFile(runCatching { context.contentResolver.openInputStream(uri) }.getOrNull())
                 }
-                viewModel.import(text)
+                viewModel.import(file)
             }
         }
     }
@@ -189,6 +176,10 @@ private fun messageText(message: ProfilesMessage?): String? = when (message) {
         },
     )
     ProfilesMessage.ImportUnreadable -> stringResource(R.string.profile_import_unreadable)
+    ProfilesMessage.ImportTooLarge -> stringResource(
+        R.string.profile_import_too_large,
+        NumberFormat.getIntegerInstance(LocalConfiguration.current.locales[0]).format(MAX_IMPORT_BYTES),
+    )
     ProfilesMessage.Exported -> stringResource(R.string.profile_exported)
     ProfilesMessage.ExportFailed -> stringResource(R.string.profile_export_failed)
     ProfilesMessage.NothingToExport -> stringResource(R.string.profile_export_nothing)

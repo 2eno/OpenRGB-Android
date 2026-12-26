@@ -15,9 +15,12 @@ import dev.eno2.openrgbremote.core.domain.repository.ProfileRepository
 import dev.eno2.openrgbremote.core.domain.repository.QuickActionRepository
 import dev.eno2.openrgbremote.core.domain.repository.ScheduleRepository
 import dev.eno2.openrgbremote.core.domain.model.QuickAction
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 data class ProfileLists(val builtIn: List<Profile>, val custom: List<Profile>)
 
@@ -146,9 +149,15 @@ sealed interface ImportProfilesResult {
 }
 
 /** Reads profiles from JSON and stores them as new custom profiles with unique names. */
-class ImportProfiles(private val profiles: ProfileRepository, private val codec: ProfileCodec, private val save: SaveProfile) {
+class ImportProfiles(
+    private val profiles: ProfileRepository,
+    private val codec: ProfileCodec,
+    private val save: SaveProfile,
+    private val decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
     suspend operator fun invoke(json: String): ImportProfilesResult {
-        val decoded = when (val result = codec.decode(json)) {
+        // Large files take long enough to parse to freeze the UI.
+        val decoded = when (val result = withContext(decodeDispatcher) { codec.decode(json) }) {
             is ProfileDecodeResult.Failure -> return ImportProfilesResult.Failed(result.error)
             is ProfileDecodeResult.Success -> result.profiles
         }
