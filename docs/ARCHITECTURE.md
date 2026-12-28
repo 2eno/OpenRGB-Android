@@ -84,6 +84,8 @@ continuing on wrong assumptions.
 * **v6:** unique IDs. Only the ID diff is reconciled; new devices are loaded, removed ones dropped,
   unchanged ones keep their state (kept current via `SIGNALUPDATE`). An unreadable `SIGNALUPDATE`
   re-fetches the affected device, a manual refresh re-fetches all devices.
+* A device whose description cannot be decoded is skipped (`ClientEvent.DeviceSkipped`) without
+  closing the connection; a known device keeps its last entry on a re-fetch.
 * Bursts during hardware detection are debounced (default 250 ms).
 * A heartbeat (`REQUEST_CONTROLLER_COUNT` every 15 s) detects hanging connections, for example
   when the PC goes to standby, and reconciles missed list changes.
