@@ -90,6 +90,13 @@ public class OpenRgbClient(
 
     /** Known devices whose local state missed a change; the next list reload fetches them again. */
     private val staleDevices: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+    /** Listed devices whose latest description could not be decoded; guarded by [requestMutex]. */
+    private val undecodableDevices = HashSet<Int>()
+    /**
+     * What the heartbeat compares the server's id list with: the last loaded list without devices
+     * that still need a retry. Null while a load is incomplete. Guarded by [requestMutex].
+     */
+    private var syncedIds: List<Int>? = null
     private val ackWindows = ConcurrentHashMap<Int, MutableStateFlow<Int>>()
     private val serverExtras = AtomicReference(ServerExtras())
 
@@ -213,9 +220,11 @@ public class OpenRgbClient(
      */
     private suspend fun reloadDeviceList(refetchKnown: Boolean = false): List<OpenRgbDevice> {
         val version = protocolVersion
+        syncedIds = null
         if (!ProtocolFeatures.hasUniqueIds(version)) {
             indicesValid = false
             _devices.value = emptyList()
+            undecodableDevices.clear() // ids are list indices, they may name other devices now
         }
         val countReply = exchange(Requests.requestControllerCount(), PacketId.REQUEST_CONTROLLER_COUNT, null, config.requestTimeoutMillis)
         val ids = Responses.controllerIds(countReply, version)
@@ -235,6 +244,9 @@ public class OpenRgbClient(
         val currentIds = result.map { it.id }.toSet()
         ackWindows.keys.retainAll(currentIds)
         staleDevices.retainAll(currentIds)
+        undecodableDevices.retainAll(ids.toSet())
+        // A skipped device would not decode on a retry either; an unanswered one may.
+        syncedIds = ids.filter { it in currentIds || it in undecodableDevices }
         _events.tryEmit(ClientEvent.DevicesRefreshed(result.size))
         return result
     }
@@ -260,7 +272,14 @@ public class OpenRgbClient(
             id,
             config.requestTimeoutMillis,
         ) ?: return null // device vanished between count and data request
-        return DeviceCodec.decodeControllerData(reply.payload, protocolVersion, id, index)
+        return try {
+            DeviceCodec.decodeControllerData(reply.payload, protocolVersion, id, index).also { undecodableDevices.remove(id) }
+        } catch (e: ProtocolException) {
+            // One odd controller must not take the others down with it.
+            undecodableDevices.add(id)
+            _events.tryEmit(ClientEvent.DeviceSkipped(id, e.message.orEmpty()))
+            null
+        }
     }
 
     private fun replaceDevice(device: OpenRgbDevice) {
@@ -579,7 +598,7 @@ public class OpenRgbClient(
                     val reply = exchange(Requests.requestControllerCount(), PacketId.REQUEST_CONTROLLER_COUNT, null, config.requestTimeoutMillis)
                     val ids = Responses.controllerIds(reply, protocolVersion)
                     // A missed DEVICE_LIST_UPDATED (or a server without that packet) still converges.
-                    if (ids != _devices.value.map { it.id }) refreshRequests.trySend(Unit)
+                    if (ids != syncedIds) refreshRequests.trySend(Unit)
                 }
             } catch (e: CancellationException) {
                 throw e

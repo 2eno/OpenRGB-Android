@@ -14,10 +14,13 @@ import dev.eno2.openrgbremote.sdk.transport.PacketTransport
 import dev.eno2.openrgbremote.sdk.transport.SocketTransport
 import dev.eno2.openrgbremote.sdk.transport.TransportFactory
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -56,7 +59,7 @@ class OpenRgbClientTest {
     private fun client(port: Int, config: OpenRgbClientConfig = fastConfig) =
         OpenRgbClient("127.0.0.1", port, config).closeLater()
 
-    private fun test(block: suspend () -> Unit) = runBlocking { withTimeout(20_000) { block() } }
+    private fun test(block: suspend CoroutineScope.() -> Unit) = runBlocking { withTimeout(20_000) { block() } }
 
     private suspend fun eventually(message: String, condition: () -> Boolean) {
         repeat(200) {
@@ -604,5 +607,110 @@ class OpenRgbClientTest {
         }
 
         assertEquals(0x112233, client.device(100)?.colors?.rgbAt(0))
+    }
+
+    /** A device whose description the client rejects: its zone exceeds the LED limit. */
+    private fun undecodable(id: Int): OpenRgbDevice {
+        val device = FakeOpenRgbServer.device(id, "Broken", 2)
+        return device.copy(zones = listOf(device.zones.single().copy(ledsCount = 70_000)))
+    }
+
+    private val first = FakeOpenRgbServer.device(100, "First", 8)
+    private val last = FakeOpenRgbServer.device(300, "Last", 4)
+
+    /** Id of the device at [index] of the server list: the index itself below protocol 6. */
+    private fun FakeOpenRgbServer.idAt(index: Int) = if (serverProtocolVersion >= 6) devices[index].id else index
+
+    @ParameterizedTest
+    @ValueSource(ints = [0, 4, 6])
+    fun `connect skips a device that cannot be decoded`(version: Int) = test {
+        val server = server(version)
+        server.devices = listOf(first, undecodable(200), last)
+        val client = client(server.port)
+        val skipped = async(start = CoroutineStart.UNDISPATCHED) { client.events.filterIsInstance<ClientEvent.DeviceSkipped>().first() }
+
+        client.connect()
+
+        assertEquals(listOf("First", "Last"), client.devices.value.map { it.name })
+        assertEquals(listOf(server.idAt(0), server.idAt(2)), client.devices.value.map { it.id })
+        assertEquals(server.idAt(1), skipped.await().deviceId)
+        assertTrue("70000" in skipped.await().reason, skipped.await().reason)
+
+        assertTrue(client.updateLeds(server.idAt(2), IntArray(4) { 0x112233 }))
+        eventually("LED update") { server.devices[2].colors.rgbAt(0) == 0x112233 }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [4, 6])
+    fun `an undecodable device after DEVICE_LIST_UPDATED does not close the client`(version: Int) = test {
+        val server = server(version)
+        server.devices = listOf(first, last)
+        val client = client(server.port)
+        client.connect()
+
+        server.devices = listOf(first, undecodable(200), last)
+        val refreshed = async(start = CoroutineStart.UNDISPATCHED) { client.events.first { it is ClientEvent.DevicesRefreshed } }
+        server.broadcastDeviceListUpdated()
+        refreshed.await()
+
+        assertTrue(client.isConnected)
+        assertEquals(listOf(server.idAt(0), server.idAt(2)), client.devices.value.map { it.id })
+        assertTrue(client.updateLeds(server.idAt(2), IntArray(4) { 0x112233 }))
+    }
+
+    @Test
+    fun `a known device that cannot be decoded on a re-fetch keeps its last entry`() = test {
+        val server = server(6)
+        server.devices = listOf(first, last)
+        val client = client(server.port)
+        client.connect()
+        val before = client.device(100)
+
+        server.devices = listOf(undecodable(100), last)
+
+        assertEquals(listOf(100, 300), client.refreshDevices().map { it.id })
+        assertEquals(before, client.device(100))
+        assertNull(client.refreshDevice(100))
+        assertEquals(before, client.device(100))
+        assertTrue(client.isConnected)
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [4, 6])
+    fun `heartbeats do not re-request a skipped device`(version: Int) = test {
+        val server = server(version)
+        server.devices = listOf(first, undecodable(200), last)
+        val client = client(server.port, fastConfig.copy(heartbeatIntervalMillis = 50))
+        client.connect()
+
+        eventually("several heartbeats") { server.packets(PacketId.REQUEST_CONTROLLER_COUNT).size >= 6 }
+
+        assertEquals(listOf(0, 1, 2).map { server.idAt(it) }, server.dataRequestIds())
+    }
+
+    @Test
+    fun `heartbeat notices that a skipped device left the list`() = test {
+        val server = server(6)
+        server.devices = listOf(first, undecodable(200), last)
+        val client = client(server.port, fastConfig.copy(heartbeatIntervalMillis = 50))
+        client.connect()
+
+        val refreshed = async(start = CoroutineStart.UNDISPATCHED) { client.events.first { it is ClientEvent.DevicesRefreshed } }
+        server.devices = listOf(first, last)
+
+        refreshed.await()
+    }
+
+    @Test
+    fun `heartbeat retries a listed device whose data request was not answered`() = test {
+        val server = server(6)
+        server.silentDeviceId = 200
+        val client = client(server.port, fastConfig.copy(requestTimeoutMillis = 500, heartbeatIntervalMillis = 50))
+        client.connect()
+        assertEquals(listOf(100), client.devices.value.map { it.id })
+
+        server.silentDeviceId = null
+
+        eventually("late device") { client.devices.value.map { it.id } == listOf(100, 200) }
     }
 }
