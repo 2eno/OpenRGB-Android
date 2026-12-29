@@ -17,6 +17,7 @@ import dev.eno2.openrgbremote.feature.color.ColorViewModel
 import dev.eno2.openrgbremote.feature.devicedetail.DetailMessage
 import dev.eno2.openrgbremote.feature.devicedetail.DeviceDetailViewModel
 import dev.eno2.openrgbremote.feature.devicedetail.colorSourceOptions
+import dev.eno2.openrgbremote.feature.devicedetail.directionLabel
 import dev.eno2.openrgbremote.feature.devicedetail.directionOptions
 import dev.eno2.openrgbremote.feature.devicedetail.fractionOf
 import dev.eno2.openrgbremote.feature.devicedetail.valueAt
@@ -209,5 +210,25 @@ class ColorViewModelTest {
         val mode = DeviceMode("x", flags = ModeFlags.HAS_DIRECTION_LR or ModeFlags.HAS_DIRECTION_HV or ModeFlags.HAS_PER_LED_COLOR or ModeFlags.HAS_RANDOM_COLOR)
         assertEquals(listOf(ModeDirection.LEFT, ModeDirection.RIGHT, ModeDirection.HORIZONTAL, ModeDirection.VERTICAL), directionOptions(mode))
         assertEquals(listOf(ColorMode.PER_LED, ColorMode.RANDOM), colorSourceOptions(mode))
+    }
+
+    @Test
+    fun `diagonal directions are offered only with their flag`() {
+        val diagonals = listOf(ModeDirection.UP_LEFT, ModeDirection.UP_RIGHT, ModeDirection.DOWN_LEFT, ModeDirection.DOWN_RIGHT)
+        assertEquals(diagonals, directionOptions(DeviceMode("x", flags = ModeFlags.HAS_DIRECTION_DIAG)))
+
+        val all = ModeFlags.HAS_DIRECTION_LR or ModeFlags.HAS_DIRECTION_UD or ModeFlags.HAS_DIRECTION_HV
+        val straight = listOf(
+            ModeDirection.LEFT, ModeDirection.RIGHT, ModeDirection.UP, ModeDirection.DOWN,
+            ModeDirection.HORIZONTAL, ModeDirection.VERTICAL,
+        )
+        assertEquals(straight, directionOptions(DeviceMode("x", flags = all)))
+        assertEquals(straight + diagonals, directionOptions(DeviceMode("x", flags = all or ModeFlags.HAS_DIRECTION_DIAG)))
+    }
+
+    @Test
+    fun `all ten directions have distinct labels`() {
+        val labels = (ModeDirection.LEFT..ModeDirection.DOWN_RIGHT).map(::directionLabel)
+        assertEquals(10, labels.toSet().size)
     }
 }

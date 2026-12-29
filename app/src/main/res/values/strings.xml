@@ -55,6 +55,10 @@
     <string name="mode_dir_down">Down</string>
     <string name="mode_dir_horizontal">Horizontal</string>
     <string name="mode_dir_vertical">Vertical</string>
+    <string name="mode_dir_up_left">Up left</string>
+    <string name="mode_dir_up_right">Up right</string>
+    <string name="mode_dir_down_left">Down left</string>
+    <string name="mode_dir_down_right">Down right</string>
     <string name="mode_colors">Colors</string>
     <string name="mode_colors_per_led">Per LED</string>
     <string name="mode_colors_specific">Mode colors</string>

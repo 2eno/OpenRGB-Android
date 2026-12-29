@@ -64,6 +64,9 @@ internal fun directionOptions(mode: DeviceMode): List<Int> = buildList {
     if (mode.hasFlag(ModeFlags.HAS_DIRECTION_LR)) addAll(listOf(ModeDirection.LEFT, ModeDirection.RIGHT))
     if (mode.hasFlag(ModeFlags.HAS_DIRECTION_UD)) addAll(listOf(ModeDirection.UP, ModeDirection.DOWN))
     if (mode.hasFlag(ModeFlags.HAS_DIRECTION_HV)) addAll(listOf(ModeDirection.HORIZONTAL, ModeDirection.VERTICAL))
+    if (mode.hasFlag(ModeFlags.HAS_DIRECTION_DIAG)) {
+        addAll(listOf(ModeDirection.UP_LEFT, ModeDirection.UP_RIGHT, ModeDirection.DOWN_LEFT, ModeDirection.DOWN_RIGHT))
+    }
 }
 
 internal fun colorSourceOptions(mode: DeviceMode): List<Int> = buildList {
@@ -211,13 +214,18 @@ private fun ModeColors(mode: DeviceMode, onChange: (DeviceMode) -> Unit, onEdit:
     }
 }
 
-private fun directionLabel(direction: Int): Int = when (direction) {
+internal fun directionLabel(direction: Int): Int = when (direction) {
     ModeDirection.LEFT -> R.string.mode_dir_left
     ModeDirection.RIGHT -> R.string.mode_dir_right
     ModeDirection.UP -> R.string.mode_dir_up
     ModeDirection.DOWN -> R.string.mode_dir_down
     ModeDirection.HORIZONTAL -> R.string.mode_dir_horizontal
-    else -> R.string.mode_dir_vertical
+    ModeDirection.VERTICAL -> R.string.mode_dir_vertical
+    ModeDirection.UP_LEFT -> R.string.mode_dir_up_left
+    ModeDirection.UP_RIGHT -> R.string.mode_dir_up_right
+    ModeDirection.DOWN_LEFT -> R.string.mode_dir_down_left
+    ModeDirection.DOWN_RIGHT -> R.string.mode_dir_down_right
+    else -> error("Unknown mode direction $direction")
 }
 
 private fun colorSourceLabel(source: Int): Int = when (source) {
