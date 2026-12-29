@@ -8,6 +8,7 @@ import dev.eno2.openrgbremote.core.domain.model.ConnectionStatus
 import dev.eno2.openrgbremote.core.domain.model.DeviceKey
 import dev.eno2.openrgbremote.core.domain.model.Server
 import dev.eno2.openrgbremote.core.domain.repository.ServerRepository
+import dev.eno2.openrgbremote.sdk.client.OpenRgbClient
 import dev.eno2.openrgbremote.sdk.client.OpenRgbClientConfig
 import dev.eno2.openrgbremote.sdk.model.ColorArray
 import dev.eno2.openrgbremote.sdk.model.DeviceMode
@@ -17,16 +18,22 @@ import dev.eno2.openrgbremote.sdk.model.ModeFlags
 import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
 import dev.eno2.openrgbremote.sdk.model.Zone
 import dev.eno2.openrgbremote.sdk.model.ZoneType
+import dev.eno2.openrgbremote.sdk.protocol.Packet
 import dev.eno2.openrgbremote.sdk.protocol.PacketId
 import dev.eno2.openrgbremote.sdk.testing.FakeOpenRgbServer
+import dev.eno2.openrgbremote.sdk.transport.PacketTransport
+import dev.eno2.openrgbremote.sdk.transport.SocketTransport
+import dev.eno2.openrgbremote.sdk.transport.TransportFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -82,16 +89,18 @@ class LightingControllerTest {
     private fun test(
         version: Int,
         devices: List<OpenRgbDevice> = devices(),
+        transportFactory: TransportFactory = SocketTransport.Factory,
+        pendingFrameTimeoutMillis: Long = 2_000,
         block: suspend (LightingController, FakeOpenRgbServer) -> Unit,
     ) = runBlocking {
         withTimeout(20_000) {
             val server = FakeOpenRgbServer(version, devices).also { fake = it }
             val network = object : NetworkMonitor { override val isOnline = MutableStateFlow(true) }
             val config = OpenRgbClientConfig(protocolVersionTimeoutMillis = 300, heartbeatIntervalMillis = 0)
-            manager = ConnectionManager(Servers(Server(1, "PC", "127.0.0.1", server.port)), network, scope, config)
+            manager = ConnectionManager(Servers(Server(1, "PC", "127.0.0.1", server.port)), network, scope, config, transportFactory = transportFactory)
             manager.statuses.first { it[1L] is ConnectionStatus.Connected }
             manager.devices.first { it[1L]?.size == 2 }
-            block(LightingController(manager, scope), server)
+            block(LightingController(manager, scope, pendingFrameTimeoutMillis), server)
         }
     }
 
@@ -103,12 +112,24 @@ class LightingControllerTest {
         throw AssertionError("$name colors are ${devices.first { it.name == name }.colors}, expected $expected")
     }
 
-    /**
-     * Before protocol 6 the client updates its own colors only after sending, so the server can be ahead.
-     * Zone and LED changes are merged into the client's colors: wait for those before the next change.
-     */
+    /** Before protocol 6 the client updates its own colors only after sending, so the server can be ahead. */
     private suspend fun awaitClientColors(name: String, expected: List<Int>) {
         manager.devices.first { all -> all[1L]?.first { it.name == name }?.colors?.toIntArray()?.toList() == expected }
+    }
+
+    /** A slow link: LED frames leave late and, with protocol 6, their echo arrives late as well. */
+    private val slowLink = TransportFactory { host, port, timeout ->
+        val socket = SocketTransport.Factory.connect(host, port, timeout)
+        object : PacketTransport by socket {
+            override suspend fun send(packet: Packet) {
+                if (packet.packetId == PacketId.RGBCONTROLLER_UPDATELEDS) delay(150)
+                socket.send(packet)
+            }
+
+            override suspend fun receive(): Packet = socket.receive().also {
+                if (it.packetId == PacketId.RGBCONTROLLER_SIGNALUPDATE) delay(150)
+            }
+        }
     }
 
     @Test
@@ -174,5 +195,93 @@ class LightingControllerTest {
         assertEquals(0, lighting.setColor(listOf(ColorTarget.Device(DeviceKey(1, "Nope", "", ""))), 1, false))
         assertEquals(0, lighting.setColor(listOf(ColorTarget.Device(stripKey.copy(serverId = 7))), 1, false))
         assertFalse(lighting.setMode(DeviceKey(9, "x", "", ""), 0, DeviceMode("x")))
+    }
+
+    /** Zone 0, zone 1, then two LEDs; [pauseMillis] moves the next change to a different phase of the slow link. */
+    private fun partialChangesSurvive(version: Int, pauseMillis: Long) = test(version, transportFactory = slowLink) { lighting, server ->
+        assertEquals(1, lighting.setColor(listOf(ColorTarget.Zones(stripKey, setOf(0))), 0xAA0000, preview = false))
+        delay(pauseMillis)
+        assertEquals(1, lighting.setColor(listOf(ColorTarget.Zones(stripKey, setOf(1))), 0x00BB00, preview = false))
+        server.awaitColors("Strip", List(3) { 0xAA0000 } + List(5) { 0x00BB00 })
+
+        assertEquals(1, lighting.setColor(listOf(ColorTarget.Led(stripKey, 1)), 0x0000CC, preview = false))
+        delay(pauseMillis)
+        assertEquals(1, lighting.setColor(listOf(ColorTarget.Led(stripKey, 6)), 0x0000DD, preview = false))
+        server.awaitColors("Strip", listOf(0xAA0000, 0x0000CC, 0xAA0000, 0x00BB00, 0x00BB00, 0x00BB00, 0x0000DD, 0x00BB00))
+    }
+
+    @Test
+    fun `partial changes survive a delayed send before protocol 6`() = partialChangesSurvive(4, pauseMillis = 0)
+
+    @Test
+    fun `partial changes survive a delayed send with protocol 6`() = partialChangesSurvive(6, pauseMillis = 0)
+
+    @Test
+    fun `partial changes survive a delayed echo with protocol 6`() = partialChangesSurvive(6, pauseMillis = 200)
+
+    @Test
+    fun `overlapping changes of single LEDs all survive`() = test(6, transportFactory = slowLink) { lighting, server ->
+        coroutineScope {
+            repeat(8) { led ->
+                launch(Dispatchers.IO) { lighting.setColor(listOf(ColorTarget.Led(stripKey, led)), led + 1, preview = false) }
+            }
+        }
+        server.awaitColors("Strip", List(8) { it + 1 })
+    }
+
+    @Test
+    fun `a zone change builds on a restored frame`() = test(6, transportFactory = slowLink) { lighting, server ->
+        assertTrue(lighting.setFrame(stripKey, IntArray(8) { it + 1 }))
+        lighting.setColor(listOf(ColorTarget.Zones(stripKey, setOf(0))), 0xAA0000, preview = false)
+        server.awaitColors("Strip", List(3) { 0xAA0000 } + listOf(4, 5, 6, 7, 8))
+    }
+
+    @Test
+    fun `colors of a second client are the base once the pending frame has expired`() = test(
+        version = 6,
+        // The echo of the own frame never arrives, so only the timeout can release the frame.
+        transportFactory = { host, port, timeout ->
+            val socket = SocketTransport.Factory.connect(host, port, timeout)
+            object : PacketTransport by socket {
+                private var echoes = 0
+
+                override suspend fun receive(): Packet {
+                    val packet = socket.receive()
+                    val lost = packet.packetId == PacketId.RGBCONTROLLER_SIGNALUPDATE && echoes++ == 0
+                    return if (lost) socket.receive() else packet
+                }
+            }
+        },
+        pendingFrameTimeoutMillis = 500,
+    ) { lighting, server ->
+        lighting.setColor(listOf(ColorTarget.Zones(stripKey, setOf(0))), 0xAA0000, preview = false)
+        server.awaitColors("Strip", List(3) { 0xAA0000 } + List(5) { 0 })
+
+        setAllFromSecondClient(server, 0x000077)
+        delay(600)
+        lighting.setColor(listOf(ColorTarget.Led(stripKey, 7)), 0x00BB00, preview = false)
+        server.awaitColors("Strip", List(7) { 0x000077 } + 0x00BB00)
+    }
+
+    @Test
+    fun `colors of a second client are the base as soon as the own frame is confirmed`() =
+        test(6, pendingFrameTimeoutMillis = 60_000) { lighting, server ->
+            val own = List(3) { 0xAA0000 } + List(5) { 0 }
+            lighting.setColor(listOf(ColorTarget.Zones(stripKey, setOf(0))), 0xAA0000, preview = false)
+            awaitClientColors("Strip", own)
+            delay(200) // the controller observes the client's colors concurrently
+
+            setAllFromSecondClient(server, 0x000077)
+            lighting.setColor(listOf(ColorTarget.Led(stripKey, 7)), 0x00BB00, preview = false)
+            server.awaitColors("Strip", List(7) { 0x000077 } + 0x00BB00)
+        }
+
+    /** Returns when the app's client has received the new colors. */
+    private suspend fun setAllFromSecondClient(server: FakeOpenRgbServer, rgb: Int) {
+        OpenRgbClient("127.0.0.1", server.port, OpenRgbClientConfig(heartbeatIntervalMillis = 0)).use { other ->
+            other.connect()
+            assertTrue(other.updateLeds(server.devices.first { it.name == "Strip" }.id, IntArray(8) { rgb }))
+            awaitClientColors("Strip", List(8) { rgb })
+        }
     }
 }

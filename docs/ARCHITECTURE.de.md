@@ -127,8 +127,9 @@ bildet jede Klasse auf einen lokalisierten Text mit konkretem Lösungsvorschlag 
 * **Scan:** Die IPv4-Adresse und das Präfix kommen aus `LinkProperties` des WLAN-/Ethernet-Netzes,
   bei aktivem VPN aus dem Netz darunter.
 * **LightingController:** Farben gehen immer als vollständiger Geräte-Frame über den
-  `LedFrameStreamer` (ein Streamer pro Verbindung). Zonen- und Einzel-LED-Änderungen werden in die
-  aktuellen Farben des Geräts eingemischt. So gibt es einen einzigen Codepfad mit Conflation, und
+  `LedFrameStreamer` (ein Streamer pro Verbindung). Zonen- und Einzel-LED-Änderungen werden in den
+  zuletzt übergebenen Frame eingemischt, solange die Farben des Clients ihn noch nicht zeigen
+  (höchstens 2 s), sonst in die aktuellen Farben des Geräts. So gibt es einen einzigen Codepfad mit Conflation, und
   das Ziehen im Farbwähler kann beliebig oft senden. Vor dem ersten Frame wird das Gerät in seinen
   Per-LED-Modus („Direct“) geschaltet, weil Hardware-Effekte LED-Updates ignorieren.
 * Geräte **ohne Per-LED-Modus** bekommen die Farbe über die Farbliste ihres aktiven Modus. Das ist
