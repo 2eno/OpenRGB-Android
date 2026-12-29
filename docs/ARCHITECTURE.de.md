@@ -161,7 +161,10 @@ bildet jede Klasse auf einen lokalisierten Text mit konkretem Lösungsvorschlag 
 * **Favoriten** liegen in Room (`favorite_colors`, Schema 2 mit Auto-Migration).
 * **Stabile Geräte-Identität:** Unique-IDs (v6) gelten nur für eine Serversitzung, Indizes (v0–5)
   verschieben sich. Profile referenzieren Geräte daher über `serverId + name + location + serial`
-  und werden bei jeder Verbindung neu aufgelöst.
+  und werden bei jeder Verbindung neu aufgelöst. Dass Name, Location und Seriennummer innerhalb eines
+  Servers eindeutig sind, garantiert niemand. `DeviceKey` trägt deshalb zusätzlich eine laufende
+  Nummer (0, 1, …) in der Reihenfolge der Geräteliste. Die Reihenfolge völlig identischer Geräte kann
+  sich nach einem Neustart des Servers ändern.
 * **Room** (Schema 5, exportiert nach `core/data/schemas`, Auto-Migrationen 1→…→5): `servers`,
   `favorite_colors`, `profiles` (Schema 5 ergänzt `effect`, `effect_speed`, `effect_reverse`; ein der
   App unbekannter Effekt macht das Profil statisch), `schedules` (Minute des Tages,

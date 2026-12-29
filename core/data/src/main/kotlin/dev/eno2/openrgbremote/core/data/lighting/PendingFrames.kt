@@ -1,6 +1,7 @@
 package dev.eno2.openrgbremote.core.data.lighting
 
 import dev.eno2.openrgbremote.core.domain.model.DeviceKey
+import dev.eno2.openrgbremote.core.domain.model.find
 import dev.eno2.openrgbremote.sdk.model.ColorArray
 import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
 
@@ -44,7 +45,7 @@ internal class PendingFrames(private val timeoutNanos: Long) {
     fun confirm(devices: List<OpenRgbDevice>) {
         if (entries.isEmpty()) return
         entries.entries.removeAll { (key, entry) ->
-            val colors = devices.firstOrNull { key.matches(it) }?.colors
+            val colors = devices.find(key)?.colors
             // The same instance is no news, only another device or property has changed.
             if (colors == null || colors === entry.clientColors) return@removeAll false
             entry.clientColors = colors

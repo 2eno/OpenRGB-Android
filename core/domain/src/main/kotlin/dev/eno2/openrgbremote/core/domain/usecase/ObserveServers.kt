@@ -5,6 +5,7 @@ import dev.eno2.openrgbremote.core.domain.model.DeviceKey
 import dev.eno2.openrgbremote.core.domain.model.RemoteDevice
 import dev.eno2.openrgbremote.core.domain.model.Server
 import dev.eno2.openrgbremote.core.domain.model.ServerOverview
+import dev.eno2.openrgbremote.core.domain.model.remoteDevices
 import dev.eno2.openrgbremote.core.domain.repository.ConnectionRepository
 import dev.eno2.openrgbremote.core.domain.repository.ServerRepository
 import kotlinx.coroutines.flow.Flow
@@ -23,7 +24,7 @@ class ObserveServerOverviews(
                 ServerOverview(
                     server = server,
                     status = statuses[server.id] ?: ConnectionStatus.Offline,
-                    devices = devices[server.id].orEmpty().map { RemoteDevice(server.id, it) },
+                    devices = remoteDevices(server.id, devices[server.id].orEmpty()),
                 )
             }
         }.distinctUntilChanged()
@@ -36,7 +37,7 @@ class ObserveDevice(private val overviews: ObserveServerOverviews) {
     operator fun invoke(key: DeviceKey): Flow<DeviceWithServer> = overviews().map { list ->
         val overview = list.firstOrNull { it.server.id == key.serverId }
         DeviceWithServer(
-            device = overview?.devices?.firstOrNull { key.matches(it.device) },
+            device = overview?.devices?.firstOrNull { it.key == key },
             server = overview?.server,
             status = overview?.status ?: ConnectionStatus.Offline,
         )
