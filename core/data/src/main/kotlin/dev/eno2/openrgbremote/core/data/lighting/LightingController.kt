@@ -12,6 +12,7 @@ import dev.eno2.openrgbremote.sdk.model.ColorMode
 import dev.eno2.openrgbremote.sdk.model.DeviceMode
 import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -20,14 +21,46 @@ import java.util.concurrent.ConcurrentHashMap
  * LED colors always travel as complete device frames through a [LedFrameStreamer]: frames are
  * conflated per device, so dragging in the color picker can call [setColor] as often as it likes
  * without building up a backlog on a slow server. Zone and single-LED changes are merged into the
- * device's current colors, which keeps one code path and one ordering guarantee for everything.
+ * last submitted frame while it is on its way ([PendingFrames]) and into the device's current colors
+ * otherwise, which keeps one code path and one ordering guarantee for everything.
  */
 class LightingController(
     private val connections: ConnectionManager,
     private val scope: CoroutineScope,
+    /** A frame the server has not confirmed by then no longer hides the colors set by other clients. */
+    private val pendingFrameTimeoutMillis: Long = 2_000,
 ) : LightingRepository {
 
-    private class Session(val client: OpenRgbClient, val streamer: LedFrameStreamer)
+    private inner class Session(val client: OpenRgbClient) {
+        private val streamer = LedFrameStreamer(client, scope)
+        private val pending = PendingFrames(pendingFrameTimeoutMillis * 1_000_000)
+        private val confirmations = scope.launch {
+            client.devices.collect { devices -> synchronized(pending) { pending.confirm(devices) } }
+        }
+
+        /**
+         * Submits the frame that [change] makes of the device's latest colors. Reading, changing and
+         * submitting is one step, so overlapping calls cannot revert each other.
+         *
+         * @param change edits the frame in place; returns false if there is nothing to submit.
+         */
+        fun submit(key: DeviceKey, change: (IntArray) -> Boolean): Boolean = synchronized(pending) {
+            // Read again: the caller's device may be older than the last confirmation.
+            val device = client.devices.value.firstOrNull { key.matches(it) } ?: return false
+            val frame = pending.baseFor(key, device).toIntArray()
+            if (!change(frame)) return false
+            pending.submitted(key, device, ColorArray.of(frame))
+            streamer.submit(device.id, frame)
+            true
+        }
+
+        fun dropPending(key: DeviceKey) = synchronized(pending) { pending.drop(key) }
+
+        fun stop() {
+            confirmations.cancel()
+            streamer.stop()
+        }
+    }
 
     private val sessions = ConcurrentHashMap<Long, Session>()
 
@@ -53,16 +86,21 @@ class LightingController(
         if (device.ledCount == 0 || device.directModeIndex() == null) return false
         return guarded {
             ensurePerLedMode(session.client, device)
-            session.streamer.submit(device.id, colors.copyOf())
-            true
+            session.submit(key) { frame ->
+                colors.copyInto(frame, endIndex = minOf(colors.size, frame.size))
+                true
+            }
         }
     }
 
     override suspend fun setMode(key: DeviceKey, modeIndex: Int, mode: DeviceMode): Boolean =
-        withDevice(key) { client, device -> client.updateMode(device.id, modeIndex, mode) }
+        withDevice(key) { session, device ->
+            session.dropPending(key)
+            session.client.updateMode(device.id, modeIndex, mode)
+        }
 
     override suspend fun saveMode(key: DeviceKey, modeIndex: Int, mode: DeviceMode): Boolean =
-        withDevice(key) { client, device -> client.saveMode(device.id, modeIndex, mode) }
+        withDevice(key) { session, device -> session.client.saveMode(device.id, modeIndex, mode) }
 
     private suspend fun applyColor(session: Session, device: OpenRgbDevice, target: ColorTarget, rgb: Int, preview: Boolean): Boolean {
         if (device.directModeIndex() == null) {
@@ -78,19 +116,19 @@ class LightingController(
         }
         if (device.ledCount == 0) return false
         ensurePerLedMode(session.client, device)
-        val frame = device.colors.toIntArray()
-        when (target) {
-            is ColorTarget.Device -> frame.fill(rgb)
-            is ColorTarget.Zones -> for (index in target.zones) {
-                val zone = device.zones.getOrNull(index) ?: continue
-                val from = zone.startIndex.coerceIn(0, frame.size)
-                val to = (zone.startIndex + zone.ledsCount).coerceIn(from, frame.size)
-                frame.fill(rgb, from, to)
+        return session.submit(target.key) { frame ->
+            when (target) {
+                is ColorTarget.Device -> frame.fill(rgb)
+                is ColorTarget.Zones -> for (index in target.zones) {
+                    val zone = device.zones.getOrNull(index) ?: continue
+                    val from = zone.startIndex.coerceIn(0, frame.size)
+                    val to = (zone.startIndex + zone.ledsCount).coerceIn(from, frame.size)
+                    frame.fill(rgb, from, to)
+                }
+                is ColorTarget.Led -> if (target.index in frame.indices) frame[target.index] = rgb else return@submit false
             }
-            is ColorTarget.Led -> if (target.index in frame.indices) frame[target.index] = rgb else return false
+            true
         }
-        session.streamer.submit(device.id, frame)
-        return true
     }
 
     /** Hardware effects ignore LED updates, so switch to the per-LED mode before the first frame. */
@@ -101,10 +139,10 @@ class LightingController(
         client.updateMode(current.id, index, current.modes[index].copy(colorMode = ColorMode.PER_LED))
     }
 
-    private suspend fun withDevice(key: DeviceKey, block: suspend (OpenRgbClient, OpenRgbDevice) -> Boolean): Boolean {
+    private suspend fun withDevice(key: DeviceKey, block: suspend (Session, OpenRgbDevice) -> Boolean): Boolean {
         val session = session(key.serverId) ?: return false
         val device = session.client.devices.value.firstOrNull { key.matches(it) } ?: return false
-        return guarded { block(session.client, device) }
+        return guarded { block(session, device) }
     }
 
     /** A dropped connection is reported through the connection status, not as a crash here. */
@@ -124,11 +162,11 @@ class LightingController(
         val client = connections.client(serverId)
         val existing = sessions[serverId]
         if (client == null) {
-            sessions.remove(serverId)?.streamer?.stop()
+            sessions.remove(serverId)?.stop()
             return null
         }
         if (existing?.client === client) return existing
-        existing?.streamer?.stop()
-        return Session(client, LedFrameStreamer(client, scope)).also { sessions[serverId] = it }
+        existing?.stop()
+        return Session(client).also { sessions[serverId] = it }
     }
 }

@@ -126,7 +126,8 @@ concrete suggestion.
   network, or of the underlying network while a VPN is active.
 * **LightingController:** colors always go out as a complete device frame through the
   `LedFrameStreamer` (one streamer per connection). Zone and single-LED changes are merged into
-  the device’s current colors. That gives a single code path with conflation, and dragging in the
+  the last submitted frame while the client’s colors do not show it yet (at most 2 s), otherwise
+  into the device’s current colors. That gives a single code path with conflation, and dragging in the
   color picker can send as often as it likes. Before the first frame the device is switched to its
   per-LED mode (“Direct”), because hardware effects ignore LED updates.
 * Devices **without a per-LED mode** get the color through the color list of their active mode.
