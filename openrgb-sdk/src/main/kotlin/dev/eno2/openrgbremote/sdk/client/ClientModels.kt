@@ -54,6 +54,13 @@ public sealed interface ClientEvent {
     /** The device list was re-synchronized. */
     public data class DevicesRefreshed(val count: Int) : ClientEvent
 
+    /**
+     * The description of a listed device could not be decoded. A new device is left out of the
+     * list, a known one keeps its last entry. Events emitted during `connect()` only reach
+     * collectors that subscribed before it.
+     */
+    public data class DeviceSkipped(val deviceId: Int, val reason: String) : ClientEvent
+
     /** Server-side detection started (protocol 6+). */
     public data object DetectionStarted : ClientEvent
 

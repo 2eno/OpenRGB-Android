@@ -84,6 +84,9 @@ Client die Verbindung neu auf, statt mit falschen Annahmen weiterzuarbeiten.
 * **v6:** Unique-IDs. Es wird nur der ID-Diff abgeglichen; neue Geräte werden geladen, entfernte
   verworfen, unveränderte behalten ihren Zustand (über `SIGNALUPDATE` aktuell gehalten). Ein nicht
   lesbares `SIGNALUPDATE` lädt das betroffene Gerät neu, manuelles Aktualisieren alle Geräte.
+* Ein Gerät, dessen Beschreibung sich nicht dekodieren lässt, wird übersprungen
+  (`ClientEvent.DeviceSkipped`), ohne die Verbindung zu schließen; ein bekanntes Gerät behält beim
+  erneuten Abruf seinen letzten Stand.
 * Bursts während der Hardware-Erkennung werden entprellt (Standard 250 ms).
 * Ein Heartbeat (`REQUEST_CONTROLLER_COUNT` alle 15 s) erkennt hängende Verbindungen, etwa wenn
   der PC in den Standby geht, und gleicht verpasste Listenänderungen ab.
