@@ -221,6 +221,35 @@ class LightingControllerTest {
         assertEquals(1, server.packets(PacketId.RGBCONTROLLER_RESIZEZONE).size)
     }
 
+    /** Two controllers that report the same name, location and serial. */
+    private fun twins() = List(2) { FakeOpenRgbServer.device(100 + it, "Twin", 8) }
+
+    private suspend fun FakeOpenRgbServer.awaitSecondOnly(expected: List<Int>, untouched: List<Int>) {
+        repeat(200) {
+            if (devices[1].colors.toIntArray().toList() == expected) {
+                assertEquals(untouched, devices[0].colors.toIntArray().toList(), "first device changed")
+                return
+            }
+            delay(25)
+        }
+        throw AssertionError("second device colors are ${devices[1].colors}, expected $expected")
+    }
+
+    @Test
+    fun `the second of two identical devices is controlled on its own`() = test(6, twins()) { lighting, server ->
+        val second = DeviceKey.of(1, server.devices[1]).copy(occurrence = 1)
+        val untouched = server.devices[0].colors.toIntArray().toList()
+
+        assertEquals(1, lighting.setColor(listOf(ColorTarget.Device(second)), 0xFF0000, preview = false))
+        server.awaitSecondOnly(List(8) { 0xFF0000 }, untouched)
+
+        val frame = IntArray(8) { it * 0x010101 }
+        assertTrue(lighting.setFrame(second, frame))
+        server.awaitSecondOnly(frame.toList(), untouched)
+
+        assertFalse(lighting.setFrame(second.copy(occurrence = 2), frame), "there is no third one")
+    }
+
     @Test
     fun `unknown devices and servers are reported as not reached`() = test(6) { lighting, _ ->
         assertEquals(0, lighting.setColor(listOf(ColorTarget.Device(DeviceKey(1, "Nope", "", ""))), 1, false))

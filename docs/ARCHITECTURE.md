@@ -158,7 +158,9 @@ concrete suggestion.
 * **Favorites** are stored in Room (`favorite_colors`, schema 2 with auto-migration).
 * **Stable device identity:** unique IDs (v6) are only valid for one server session, indices
   (v0–5) shift. Profiles therefore reference devices by `serverId + name + location + serial` and
-  are resolved again on every connection.
+  are resolved again on every connection. Nothing guarantees that name, location and serial are
+  unique within a server, so `DeviceKey` also carries an occurrence number (0, 1, …) in device list
+  order. The order of truly identical devices can change after a server restart.
 * **Room** (schema 5, exported to `core/data/schemas`, auto-migrations 1→…→5): `servers`,
   `favorite_colors`, `profiles` (schema 5 adds `effect`, `effect_speed`, `effect_reverse`; an
   effect unknown to the app turns the profile static), `schedules` (minute of day, weekday bitmask,

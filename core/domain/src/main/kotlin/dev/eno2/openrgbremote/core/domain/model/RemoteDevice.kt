@@ -10,19 +10,22 @@ import java.util.Base64
  * The protocol's device id is not stable: indices (protocol < 6) shift when devices are added and
  * unique ids (protocol 6) are reassigned when the server restarts. Name, location and serial are
  * what OpenRGB itself uses to match devices in its profiles.
+ *
+ * Nothing guarantees that these three are unique within a server, so identical devices are told
+ * apart by their [occurrence]: 0 for the first one in the server's device list, 1 for the next and
+ * so on. The order of truly identical devices can change after a server restart, in which case
+ * their keys change places.
  */
 data class DeviceKey(
     val serverId: Long,
     val name: String,
     val location: String,
     val serial: String,
+    val occurrence: Int = 0,
 ) {
     /** Compact, URL-safe representation for navigation arguments and storage. */
-    fun encode(): String = listOf(serverId.toString(), name, location, serial)
+    fun encode(): String = listOfNotNull(serverId.toString(), name, location, serial, occurrence.takeIf { it > 0 }?.toString())
         .joinToString(SEPARATOR) { ENCODER.encodeToString(it.toByteArray(Charsets.UTF_8)) }
-
-    fun matches(device: OpenRgbDevice): Boolean =
-        device.name == name && device.location == location && device.serial == serial
 
     companion object {
         // Each part is Base64url-encoded on its own, so no device name can collide with the separator.
@@ -34,8 +37,8 @@ data class DeviceKey(
 
         fun decode(encoded: String): DeviceKey? = runCatching {
             val parts = encoded.split(SEPARATOR).map { String(Base64.getUrlDecoder().decode(it), Charsets.UTF_8) }
-            if (parts.size != 4) return null
-            DeviceKey(parts[0].toLong(), parts[1], parts[2], parts[3])
+            if (parts.size !in 4..5) return null
+            DeviceKey(parts[0].toLong(), parts[1], parts[2], parts[3], parts.getOrNull(4)?.toInt() ?: 0)
         }.getOrNull()
     }
 }
@@ -46,10 +49,23 @@ private const val MAX_ZONE_SIZE = 0xFFFFL
 /** LED counts a resizable zone can be set to; empty if the server's limits make no sense. */
 val Zone.sizeRange: LongRange get() = ledsMin..ledsMax.coerceAtMost(MAX_ZONE_SIZE)
 
-/** A device together with the server it belongs to. */
-data class RemoteDevice(val serverId: Long, val device: OpenRgbDevice) {
-    val key: DeviceKey get() = DeviceKey.of(serverId, device)
+/** A device together with the server it belongs to. [occurrence] is explained at [DeviceKey]. */
+data class RemoteDevice(val serverId: Long, val device: OpenRgbDevice, val occurrence: Int = 0) {
+    val key: DeviceKey get() = DeviceKey.of(serverId, device).copy(occurrence = occurrence)
 }
+
+/** The devices of one server, given as its complete list so that identical ones can be numbered. */
+fun remoteDevices(serverId: Long, devices: List<OpenRgbDevice>): List<RemoteDevice> {
+    val seen = HashMap<DeviceKey, Int>()
+    return devices.map { device ->
+        val occurrence = seen.merge(DeviceKey.of(serverId, device), 1, Int::plus)!! - 1
+        RemoteDevice(serverId, device, occurrence)
+    }
+}
+
+/** The device [key] refers to within the complete device list of its server. */
+fun List<OpenRgbDevice>.find(key: DeviceKey): OpenRgbDevice? =
+    remoteDevices(key.serverId, this).firstOrNull { it.key == key }?.device
 
 /** One saved server with its live state, as shown on the devices screen. */
 data class ServerOverview(

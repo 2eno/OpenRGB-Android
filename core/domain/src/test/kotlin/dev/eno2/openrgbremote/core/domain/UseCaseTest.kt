@@ -73,6 +73,35 @@ class UseCaseTest {
     }
 
     @Test
+    fun `device key keeps its occurrence through encoding`() {
+        val key = DeviceKey.of(1, device("Keyboard")).copy(occurrence = 3)
+        assertEquals(key, DeviceKey.decode(key.encode()))
+    }
+
+    @Test
+    fun `a 4-part device key decodes as the first occurrence`() {
+        // "1", "Keyboard", "usb", "A"
+        assertEquals(DeviceKey(1, "Keyboard", "usb", "A", occurrence = 0), DeviceKey.decode("MQ.S2V5Ym9hcmQ.dXNi.QQ"))
+    }
+
+    @Test
+    fun `identical devices of one server get distinct keys`() = runTest {
+        val servers = FakeServerRepository(listOf(Server(1, "PC", "a", 1), Server(2, "PC2", "b", 1)))
+        val connections = FakeConnectionRepository()
+        val twin = device("Keyboard")
+        connections.devices.value = mapOf(
+            1L to listOf(twin.copy(id = 10), device("Mouse"), twin.copy(id = 11)),
+            2L to listOf(twin.copy(id = 12)),
+        )
+        val overviews = ObserveServerOverviews(servers, connections)
+
+        val devices = overviews().first().flatMap { it.devices }
+        assertEquals(listOf(0, 0, 1, 0), devices.map { it.occurrence })
+        assertEquals(4, devices.map { it.key }.toSet().size)
+        assertEquals(11, ObserveDevice(overviews)(devices[2].key).first().device?.device?.id)
+    }
+
+    @Test
     fun `observe device finds it again after the protocol id changed`() = runTest {
         val servers = FakeServerRepository(listOf(Server(1, "PC", "a", 1)))
         val connections = FakeConnectionRepository()

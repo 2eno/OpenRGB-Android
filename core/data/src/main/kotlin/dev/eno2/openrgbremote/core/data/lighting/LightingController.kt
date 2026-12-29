@@ -3,6 +3,7 @@ package dev.eno2.openrgbremote.core.data.lighting
 import dev.eno2.openrgbremote.core.data.connection.ConnectionManager
 import dev.eno2.openrgbremote.core.domain.model.ColorTarget
 import dev.eno2.openrgbremote.core.domain.model.DeviceKey
+import dev.eno2.openrgbremote.core.domain.model.find
 import dev.eno2.openrgbremote.core.domain.model.sizeRange
 import dev.eno2.openrgbremote.core.domain.repository.LightingRepository
 import dev.eno2.openrgbremote.sdk.client.LedFrameStreamer
@@ -48,7 +49,7 @@ class LightingController(
          */
         fun submit(key: DeviceKey, change: (IntArray) -> Boolean): Boolean = synchronized(pending) {
             // Read again: the caller's device may be older than the last confirmation.
-            val device = client.devices.value.firstOrNull { key.matches(it) } ?: return false
+            val device = client.devices.value.find(key) ?: return false
             val frame = pending.baseFor(key, device).toIntArray()
             if (!change(frame)) return false
             pending.submitted(key, device, ColorArray.of(frame))
@@ -75,7 +76,7 @@ class LightingController(
         for ((serverId, group) in targets.groupBy { it.key.serverId }) {
             val session = session(serverId) ?: continue
             for (target in group) {
-                val device = session.client.devices.value.firstOrNull { target.key.matches(it) } ?: continue
+                val device = session.client.devices.value.find(target.key) ?: continue
                 if (guarded { applyColor(session, device, target, rgb, preview) }) reached++
             }
         }
@@ -84,7 +85,7 @@ class LightingController(
 
     override suspend fun setFrame(key: DeviceKey, colors: IntArray): Boolean {
         val session = session(key.serverId) ?: return false
-        val device = session.client.devices.value.firstOrNull { key.matches(it) } ?: return false
+        val device = session.client.devices.value.find(key) ?: return false
         if (device.ledCount == 0 || device.directModeIndex() == null) return false
         return guarded {
             ensurePerLedMode(session.client, device)
@@ -105,10 +106,10 @@ class LightingController(
         withDevice(key) { session, device -> session.client.saveMode(device.id, modeIndex, mode) }
 
     override suspend fun resizeZone(key: DeviceKey, zoneIndex: Int, newSize: Int): Boolean =
-        withDevice(key) { client, device ->
+        withDevice(key) { session, device ->
             val zone = device.zones.getOrNull(zoneIndex)
             zone != null && zone.isResizable && newSize.toLong() in zone.sizeRange &&
-                client.resizeZone(device.id, zoneIndex, newSize)
+                session.client.resizeZone(device.id, zoneIndex, newSize)
         }
 
     private suspend fun applyColor(session: Session, device: OpenRgbDevice, target: ColorTarget, rgb: Int, preview: Boolean): Boolean {
@@ -150,7 +151,7 @@ class LightingController(
 
     private suspend fun withDevice(key: DeviceKey, block: suspend (Session, OpenRgbDevice) -> Boolean): Boolean {
         val session = session(key.serverId) ?: return false
-        val device = session.client.devices.value.firstOrNull { key.matches(it) } ?: return false
+        val device = session.client.devices.value.find(key) ?: return false
         return guarded { block(session, device) }
     }
 
