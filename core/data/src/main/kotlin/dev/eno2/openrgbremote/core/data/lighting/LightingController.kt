@@ -3,6 +3,7 @@ package dev.eno2.openrgbremote.core.data.lighting
 import dev.eno2.openrgbremote.core.data.connection.ConnectionManager
 import dev.eno2.openrgbremote.core.domain.model.ColorTarget
 import dev.eno2.openrgbremote.core.domain.model.DeviceKey
+import dev.eno2.openrgbremote.core.domain.model.sizeRange
 import dev.eno2.openrgbremote.core.domain.repository.LightingRepository
 import dev.eno2.openrgbremote.sdk.client.LedFrameStreamer
 import dev.eno2.openrgbremote.sdk.client.OpenRgbClient
@@ -11,6 +12,7 @@ import dev.eno2.openrgbremote.sdk.model.ColorArray
 import dev.eno2.openrgbremote.sdk.model.ColorMode
 import dev.eno2.openrgbremote.sdk.model.DeviceMode
 import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
+import dev.eno2.openrgbremote.sdk.protocol.ProtocolException
 import kotlinx.coroutines.CoroutineScope
 import java.util.concurrent.ConcurrentHashMap
 
@@ -64,6 +66,13 @@ class LightingController(
     override suspend fun saveMode(key: DeviceKey, modeIndex: Int, mode: DeviceMode): Boolean =
         withDevice(key) { client, device -> client.saveMode(device.id, modeIndex, mode) }
 
+    override suspend fun resizeZone(key: DeviceKey, zoneIndex: Int, newSize: Int): Boolean =
+        withDevice(key) { client, device ->
+            val zone = device.zones.getOrNull(zoneIndex)
+            zone != null && zone.isResizable && newSize.toLong() in zone.sizeRange &&
+                client.resizeZone(device.id, zoneIndex, newSize)
+        }
+
     private suspend fun applyColor(session: Session, device: OpenRgbDevice, target: ColorTarget, rgb: Int, preview: Boolean): Boolean {
         if (device.directModeIndex() == null) {
             // No per-LED mode at all (e.g. some RAM or GPU controllers): the only way to set a color
@@ -111,6 +120,9 @@ class LightingController(
     private suspend fun guarded(block: suspend () -> Boolean): Boolean = try {
         block()
     } catch (_: OpenRgbException) {
+        false
+    } catch (_: ProtocolException) {
+        // Commands that reload the device (zone resize) must not crash the app on an unreadable reply.
         false
     }
 

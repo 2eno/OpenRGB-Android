@@ -18,6 +18,7 @@ import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
 import dev.eno2.openrgbremote.sdk.model.Zone
 import dev.eno2.openrgbremote.sdk.model.ZoneType
 import dev.eno2.openrgbremote.sdk.protocol.PacketId
+import dev.eno2.openrgbremote.sdk.protocol.Requests
 import dev.eno2.openrgbremote.sdk.testing.FakeOpenRgbServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -167,6 +169,35 @@ class LightingControllerTest {
         assertTrue(lighting.setMode(stripKey, 1, rainbow))
         repeat(200) { if (server.devices[0].activeModeIndex == 1 && server.devices[0].modes[1].speed == 9L) return@test; delay(25) }
         throw AssertionError("mode not applied")
+    }
+
+    /** The strip's second zone is resizable, with a maximum the server did not bound sensibly. */
+    private fun resizableDevices() = devices().map { device ->
+        if (device.name != "Strip") device
+        else device.copy(zones = listOf(device.zones[0], device.zones[1].copy(ledsMin = 1, ledsMax = 0xFFFFFFFFL)))
+    }
+
+    @Test
+    fun `a valid zone size is sent exactly once`() = test(4, resizableDevices()) { lighting, server ->
+        assertTrue(lighting.resizeZone(stripKey, 1, 30))
+        // The reload after the resize is answered after the server has read the resize packet.
+        val sent = server.packets(PacketId.RGBCONTROLLER_RESIZEZONE).single()
+        val expected = Requests.resizeZone(0, 1, 30)
+        assertEquals(expected.deviceId, sent.deviceId)
+        assertContentEquals(expected.payload, sent.payload)
+    }
+
+    @Test
+    fun `out-of-range zone sizes are not sent`() = test(4, resizableDevices()) { lighting, server ->
+        assertFalse(lighting.resizeZone(stripKey, 1, 0), "below leds_min")
+        assertFalse(lighting.resizeZone(stripKey, 1, -1), "negative")
+        assertFalse(lighting.resizeZone(stripKey, 1, 0x10000), "above the cap")
+        assertFalse(lighting.resizeZone(stripKey, 0, 3), "fixed-size zone")
+        assertFalse(lighting.resizeZone(stripKey, 2, 3), "no such zone")
+        assertFalse(lighting.resizeZone(stripKey.copy(name = "Nope"), 1, 3), "no such device")
+        // A valid resize afterwards flushes the connection, so earlier packets would have arrived.
+        assertTrue(lighting.resizeZone(stripKey, 1, 0xFFFF))
+        assertEquals(1, server.packets(PacketId.RGBCONTROLLER_RESIZEZONE).size)
     }
 
     @Test

@@ -15,6 +15,8 @@ import dev.eno2.openrgbremote.core.domain.usecase.ObserveDevice
 import dev.eno2.openrgbremote.core.domain.usecase.ObserveServerOverviews
 import dev.eno2.openrgbremote.core.domain.usecase.SaveProfile
 import dev.eno2.openrgbremote.core.effects.EffectId
+import dev.eno2.openrgbremote.core.domain.model.EffectConfig
+import dev.eno2.openrgbremote.core.domain.model.EffectState
 import dev.eno2.openrgbremote.core.effects.EffectParams
 import dev.eno2.openrgbremote.feature.devicedetail.DetailMessage
 import dev.eno2.openrgbremote.feature.devicedetail.DeviceDetailViewModel
@@ -103,6 +105,32 @@ class ScreenViewModelsTest {
         assertNull(vm.state.value.message)
         vm.updateActiveMode(vm.state.value.device!!.modes[0])
         assertEquals(DetailMessage.DEVICE_UNREACHABLE, vm.state.value.message)
+    }
+
+    @Test
+    fun `resizing a zone stops a running effect first`() = runTest {
+        connections.statuses.value = mapOf(1L to ConnectionStatus.Connected(6, null, null))
+        connections.devices.value = mapOf(1L to listOf(keyboard))
+        effects.start(EffectConfig(EffectId.BREATHING))
+        effects.calls.clear()
+        val order = mutableListOf<String>()
+        lighting.onResize = { order += effects.calls }
+        val vm = detail(keyboardKey.encode())
+        vm.resizeZone(1, 30)
+        assertEquals(listOf("resize Debug Keyboard 1 30"), lighting.calls)
+        assertEquals(listOf("stop"), order, "stopped before the resize")
+        assertEquals(EffectState.Idle, effects.state.value)
+        assertNull(vm.state.value.message)
+    }
+
+    @Test
+    fun `a failed resize is reported`() = runTest {
+        connections.statuses.value = mapOf(1L to ConnectionStatus.Connected(6, null, null))
+        connections.devices.value = mapOf(1L to listOf(keyboard))
+        lighting.resizeSucceeds = false
+        val vm = detail(keyboardKey.encode())
+        vm.resizeZone(1, 30)
+        assertEquals(DetailMessage.RESIZE_FAILED, vm.state.value.message)
     }
 
     // EffectSettingsViewModel

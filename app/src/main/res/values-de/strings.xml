@@ -64,6 +64,11 @@
     <string name="mode_save">Auf Gerät speichern</string>
     <string name="mode_saved">Auf dem Gerät gespeichert</string>
     <string name="mode_failed">Das Gerät war nicht erreichbar.</string>
+    <string name="action_resize_zone">Größe von %1$s ändern</string>
+    <string name="zone_resize_title">Größe von %1$s</string>
+    <string name="zone_resize_label">Anzahl LEDs</string>
+    <string name="zone_resize_range">Erlaubt: %1$d–%2$d</string>
+    <string name="zone_resize_failed">Die Zonengröße konnte nicht geändert werden.</string>
     <string name="mode_no_settings">Dieser Modus hat keine Einstellungen.</string>
     <string name="nav_profiles">Profile</string>
     <string name="action_apply">Anwenden</string>

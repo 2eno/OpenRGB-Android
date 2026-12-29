@@ -30,9 +30,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -43,10 +45,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -55,6 +63,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -68,6 +77,7 @@ import dev.eno2.openrgbremote.core.designsystem.component.SectionHeader
 import dev.eno2.openrgbremote.core.designsystem.component.icon
 import dev.eno2.openrgbremote.core.designsystem.component.labelRes
 import dev.eno2.openrgbremote.core.domain.model.ConnectionStatus
+import dev.eno2.openrgbremote.core.domain.model.sizeRange
 import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
 import dev.eno2.openrgbremote.sdk.model.Zone
 import dev.eno2.openrgbremote.sdk.model.ZoneType
@@ -89,6 +99,7 @@ fun DeviceDetailRoute(
             onSelectMode = viewModel::selectMode,
             onModeChange = viewModel::updateActiveMode,
             onSaveMode = viewModel::saveActiveMode,
+            onResizeZone = viewModel::resizeZone,
             onMessageShown = viewModel::messageShown,
         ),
     )
@@ -101,6 +112,7 @@ data class DetailActions(
     val onSelectMode: (Int) -> Unit = {},
     val onModeChange: (DeviceMode) -> Unit = {},
     val onSaveMode: () -> Unit = {},
+    val onResizeZone: (zone: Int, size: Int) -> Unit = { _, _ -> },
     val onMessageShown: () -> Unit = {},
 )
 
@@ -115,6 +127,7 @@ fun DeviceDetailScreen(state: DeviceDetailUiState, actions: DetailActions) {
     val messageText = when (state.message) {
         DetailMessage.MODE_SAVED -> stringResource(R.string.mode_saved)
         DetailMessage.DEVICE_UNREACHABLE -> stringResource(R.string.mode_failed)
+        DetailMessage.RESIZE_FAILED -> stringResource(R.string.zone_resize_failed)
         null -> null
     }
     LaunchedEffect(state.message) {
@@ -176,7 +189,7 @@ private fun DeviceDetailContent(device: OpenRgbDevice, serverName: String?, stat
         }
         item { SectionBlock { SectionHeader(stringResource(R.string.detail_section_zones)) } }
         itemsIndexed(device.zones, key = { index, zone -> "$index-${zone.name}" }) { index, zone ->
-            SectionBlock { ZoneCard(device, zone, index, connected, actions.onColor) }
+            SectionBlock { ZoneCard(device, zone, index, connected, actions.onColor, actions.onResizeZone) }
         }
         item { SectionBlock { SectionHeader(stringResource(R.string.detail_section_info)); InfoCard(device, serverName) } }
     }
@@ -236,7 +249,26 @@ private fun ModeChips(device: OpenRgbDevice, enabled: Boolean, onSelect: (Int) -
 }
 
 @Composable
-private fun ZoneCard(device: OpenRgbDevice, zone: Zone, zoneIndex: Int, connected: Boolean, onColor: (zone: Int, led: Int) -> Unit) {
+private fun ZoneCard(
+    device: OpenRgbDevice,
+    zone: Zone,
+    zoneIndex: Int,
+    connected: Boolean,
+    onColor: (zone: Int, led: Int) -> Unit,
+    onResize: (zone: Int, size: Int) -> Unit,
+) {
+    // Keyed on the connection, so a dialog does not reappear after a reconnect.
+    var resizing by rememberSaveable(connected) { mutableStateOf(false) }
+    if (resizing) {
+        ResizeZoneDialog(
+            zone,
+            onDismiss = { resizing = false },
+            onConfirm = { size ->
+                resizing = false
+                onResize(zoneIndex, size)
+            },
+        )
+    }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(Modifier.padding(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -248,6 +280,11 @@ private fun ZoneCard(device: OpenRgbDevice, zone: Zone, zoneIndex: Int, connecte
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (connected && zone.isResizable) {
+                    IconButton(onClick = { resizing = true }) {
+                        Icon(Icons.Outlined.Edit, contentDescription = stringResource(R.string.action_resize_zone, zone.label))
+                    }
+                }
                 if (connected && zone.ledsCount > 0) {
                     IconButton(onClick = { onColor(zoneIndex, -1) }) {
                         Icon(Icons.Outlined.Palette, contentDescription = stringResource(R.string.action_color_zone, zone.label))
@@ -256,7 +293,7 @@ private fun ZoneCard(device: OpenRgbDevice, zone: Zone, zoneIndex: Int, connecte
             }
             if (zone.isResizable) {
                 Text(
-                    stringResource(R.string.detail_zone_resizable, zone.ledsMin.toInt(), zone.ledsMax.toInt()),
+                    stringResource(R.string.detail_zone_resizable, zone.sizeRange.first, zone.sizeRange.last),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -266,6 +303,33 @@ private fun ZoneCard(device: OpenRgbDevice, zone: Zone, zoneIndex: Int, connecte
             }
         }
     }
+}
+
+/** Asks for the LED count of a resizable zone; only sizes within [sizeRange] can be saved. */
+@Composable
+private fun ResizeZoneDialog(zone: Zone, onDismiss: () -> Unit, onConfirm: (Int) -> Unit) {
+    val range = zone.sizeRange
+    var input by rememberSaveable { mutableStateOf(zone.ledsCount.toString()) }
+    val size = input.toIntOrNull()?.takeIf { it.toLong() in range }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.zone_resize_title, zone.label)) },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                label = { Text(stringResource(R.string.zone_resize_label)) },
+                supportingText = { Text(stringResource(R.string.zone_resize_range, range.first, range.last)) },
+                isError = size == null,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { size?.let(onConfirm) }, enabled = size != null) { Text(stringResource(R.string.action_save)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+    )
 }
 
 /**

@@ -110,6 +110,12 @@ interface LightingRepository {
 
     /** Stores the mode in the device's own memory (only modes with manual save, protocol 3+). */
     suspend fun saveMode(key: DeviceKey, modeIndex: Int, mode: DeviceMode): Boolean
+
+    /**
+     * Changes the LED count of a resizable zone, e.g. an ARGB header. Returns false without sending
+     * anything if [newSize] is outside what the zone allows.
+     */
+    suspend fun resizeZone(key: DeviceKey, zoneIndex: Int, newSize: Int): Boolean
 }
 
 /** Colors the user saved as favorites, newest first. */
