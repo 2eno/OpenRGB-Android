@@ -54,6 +54,10 @@
     <string name="mode_dir_down">Runter</string>
     <string name="mode_dir_horizontal">Horizontal</string>
     <string name="mode_dir_vertical">Vertikal</string>
+    <string name="mode_dir_up_left">Oben links</string>
+    <string name="mode_dir_up_right">Oben rechts</string>
+    <string name="mode_dir_down_left">Unten links</string>
+    <string name="mode_dir_down_right">Unten rechts</string>
     <string name="mode_colors">Farben</string>
     <string name="mode_colors_per_led">Pro LED</string>
     <string name="mode_colors_specific">Modusfarben</string>
