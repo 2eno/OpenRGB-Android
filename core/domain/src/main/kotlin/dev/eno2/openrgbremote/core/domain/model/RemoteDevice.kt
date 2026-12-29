@@ -1,6 +1,7 @@
 package dev.eno2.openrgbremote.core.domain.model
 
 import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
+import dev.eno2.openrgbremote.sdk.model.Zone
 import java.util.Base64
 
 /**
@@ -38,6 +39,12 @@ data class DeviceKey(
         }.getOrNull()
     }
 }
+
+/** Largest zone size the app offers; `ledsMin` and `ledsMax` are unchecked u32 values from the server. */
+private const val MAX_ZONE_SIZE = 0xFFFFL
+
+/** LED counts a resizable zone can be set to; empty if the server's limits make no sense. */
+val Zone.sizeRange: LongRange get() = ledsMin..ledsMax.coerceAtMost(MAX_ZONE_SIZE)
 
 /** A device together with the server it belongs to. */
 data class RemoteDevice(val serverId: Long, val device: OpenRgbDevice) {

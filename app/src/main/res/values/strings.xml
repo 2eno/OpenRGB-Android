@@ -69,6 +69,11 @@
     <string name="mode_save">Save to device</string>
     <string name="mode_saved">Saved to the device</string>
     <string name="mode_failed">The device could not be reached.</string>
+    <string name="action_resize_zone">Change size of %1$s</string>
+    <string name="zone_resize_title">Size of %1$s</string>
+    <string name="zone_resize_label">Number of LEDs</string>
+    <string name="zone_resize_range">Allowed: %1$d–%2$d</string>
+    <string name="zone_resize_failed">The zone size could not be changed.</string>
     <string name="mode_no_settings">This mode has no settings.</string>
     <string name="nav_profiles">Profiles</string>
     <string name="action_apply">Apply</string>

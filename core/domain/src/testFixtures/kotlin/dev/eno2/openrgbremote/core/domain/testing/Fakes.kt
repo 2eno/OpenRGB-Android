@@ -108,6 +108,16 @@ class FakeLightingRepository : LightingRepository {
         calls += "save ${key.name} $modeIndex"
         return modeSucceeds
     }
+
+    /** Result of [resizeZone]. */
+    var resizeSucceeds = true
+    var onResize: () -> Unit = {}
+
+    override suspend fun resizeZone(key: DeviceKey, zoneIndex: Int, newSize: Int): Boolean {
+        onResize()
+        calls += "resize ${key.name} $zoneIndex $newSize"
+        return resizeSucceeds
+    }
 }
 
 class FakeFavoriteColorRepository(initial: List<Int> = emptyList()) : FavoriteColorRepository {

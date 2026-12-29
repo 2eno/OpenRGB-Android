@@ -77,6 +77,11 @@ S = {
     "mode_save": ("Save to device", "Auf Gerät speichern"),
     "mode_saved": ("Saved to the device", "Auf dem Gerät gespeichert"),
     "mode_failed": ("The device could not be reached.", "Das Gerät war nicht erreichbar."),
+    "action_resize_zone": ("Change size of %1$s", "Größe von %1$s ändern"),
+    "zone_resize_title": ("Size of %1$s", "Größe von %1$s"),
+    "zone_resize_label": ("Number of LEDs", "Anzahl LEDs"),
+    "zone_resize_range": ("Allowed: %1$d–%2$d", "Erlaubt: %1$d–%2$d"),
+    "zone_resize_failed": ("The zone size could not be changed.", "Die Zonengröße konnte nicht geändert werden."),
     "mode_no_settings": ("This mode has no settings.", "Dieser Modus hat keine Einstellungen."),
 
     "nav_profiles": ("Profiles", "Profile"),

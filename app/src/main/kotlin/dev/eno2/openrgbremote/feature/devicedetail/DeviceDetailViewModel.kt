@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-enum class DetailMessage { MODE_SAVED, DEVICE_UNREACHABLE }
+enum class DetailMessage { MODE_SAVED, DEVICE_UNREACHABLE, RESIZE_FAILED }
 
 data class DeviceDetailUiState(
     val loading: Boolean = true,
@@ -73,6 +73,15 @@ class DeviceDetailViewModel @Inject constructor(
         val mode = device.activeMode ?: return
         viewModelScope.launch {
             message.value = if (lighting.saveMode(k, device.activeModeIndex, mode)) DetailMessage.MODE_SAVED else DetailMessage.DEVICE_UNREACHABLE
+        }
+    }
+
+    fun resizeZone(zoneIndex: Int, newSize: Int) {
+        val k = key ?: return
+        // A running app effect would keep sending frames with the old LED count.
+        effects.stop()
+        viewModelScope.launch {
+            if (!lighting.resizeZone(k, zoneIndex, newSize)) message.value = DetailMessage.RESIZE_FAILED
         }
     }
 
