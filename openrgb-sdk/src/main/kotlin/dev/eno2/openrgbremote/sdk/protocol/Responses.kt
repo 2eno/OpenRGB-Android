@@ -26,6 +26,9 @@ public object Responses {
     /** Upper bound for a controller count that is not backed by payload bytes (protocol < 6). */
     private const val MAX_CONTROLLERS = 1024
 
+    /** `name_len(u16)` plus the NUL terminator. */
+    private const val MIN_PROFILE_SIZE = 3
+
     /** `REQUEST_PROTOCOL_VERSION` reply: one `unsigned int`. */
     public fun protocolVersion(packet: Packet): Int {
         expect(packet, PacketId.REQUEST_PROTOCOL_VERSION)
@@ -90,6 +93,33 @@ public object Responses {
         } else {
             SignalUpdate.Description(packet.deviceId, reason, DeviceCodec.decodeDevice(reader, protocolVersion, packet.deviceId, index))
         }
+    }
+
+    /**
+     * `PROFILEMANAGER_GET_PROFILE_LIST` reply (v2+, same layout in version 6):
+     * `data_size(u32) num_profiles(u16)`, then per profile `name_len(u16) name[name_len]`, where
+     * the length includes the NUL terminator (`Documentation/OpenRGBSDK.md`, sections
+     * "NET_PACKET_ID_PROFILEMANAGER_GET_PROFILE_LIST" and "Profile Data").
+     */
+    public fun profileList(packet: Packet): List<String> {
+        expect(packet, PacketId.PROFILEMANAGER_GET_PROFILE_LIST)
+        val reader = packet.reader()
+        val dataSize = reader.u32("data_size")
+        if (dataSize != packet.payload.size.toLong()) {
+            throw ProtocolException("Profile list data_size $dataSize does not match packet size ${packet.payload.size}")
+        }
+        val count = reader.u16("profile count")
+        // Every entry takes at least its length field and the NUL, so bound the count before allocating.
+        if (count * MIN_PROFILE_SIZE > reader.remaining) {
+            throw ProtocolException("Profile count $count does not fit into ${reader.remaining} byte(s)")
+        }
+        val names = List(count) {
+            val bytes = reader.bytes(reader.u16("profile name length"), "profile name")
+            if (bytes.isEmpty() || bytes.last() != 0.toByte()) throw ProtocolException("Profile name $it is not NUL-terminated")
+            LittleEndianReader(bytes).rawString(bytes.size, "profile name")
+        }
+        if (reader.remaining != 0) throw ProtocolException("Profile list has ${reader.remaining} trailing byte(s)")
+        return names
     }
 
     private fun expect(packet: Packet, id: Int) {

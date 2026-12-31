@@ -76,6 +76,7 @@ public object UpdateReason {
 public object ProtocolFeatures {
     public fun hasVersionRequest(version: Int): Boolean = version >= 1
     public fun hasVendorString(version: Int): Boolean = version >= 1
+    public fun hasProfiles(version: Int): Boolean = version >= 2
     public fun hasModeBrightness(version: Int): Boolean = version >= 3
     public fun hasSaveMode(version: Int): Boolean = version >= 3
     public fun hasSegments(version: Int): Boolean = version >= 4

@@ -9,6 +9,7 @@ import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
 import dev.eno2.openrgbremote.sdk.protocol.DeviceCodec
 import dev.eno2.openrgbremote.sdk.protocol.LittleEndianReader
 import dev.eno2.openrgbremote.sdk.protocol.PacketId
+import dev.eno2.openrgbremote.sdk.protocol.ServerFlags
 import dev.eno2.openrgbremote.sdk.protocol.Packet
 import dev.eno2.openrgbremote.sdk.transport.PacketTransport
 import dev.eno2.openrgbremote.sdk.transport.SocketTransport
@@ -712,5 +713,96 @@ class OpenRgbClientTest {
         server.silentDeviceId = null
 
         eventually("late device") { client.devices.value.map { it.id } == listOf(100, 200) }
+    }
+
+    private fun profileServer(version: Int, flags: Int = PROFILE_FLAGS, loadDelay: Long = 0): FakeOpenRgbServer {
+        val server = FakeOpenRgbServer(version, serverFlags = flags, profileLoadDelayMillis = loadDelay).closeLater()
+        val red = server.devices.map { it.copy(activeModeIndex = 0, colors = ColorArray.of(IntArray(it.ledCount) { 0xFF0000 })) }
+        server.profiles = mapOf("Night" to red, "Gr\u00fcn" to server.devices)
+        return server
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [2, 3, 4, 5, 6])
+    fun `profiles are listed and loaded`(version: Int) = test {
+        val server = profileServer(version, loadDelay = 100)
+        val client = client(server.port)
+        client.connect()
+
+        assertEquals(listOf("Night", "Gr\u00fcn"), client.listProfiles())
+        assertTrue(client.loadProfile("Night"))
+
+        assertEquals(listOf(0, 0), client.devices.value.map { it.activeModeIndex })
+        assertTrue(client.devices.value.all { it.colors.rgbAt(0) == 0xFF0000 })
+        // The SDK docs require UpdateMode for every controller to apply the loaded state.
+        eventually("modes applied") { server.packets(PacketId.RGBCONTROLLER_UPDATEMODE).size == 2 }
+        val updates = server.packets(PacketId.RGBCONTROLLER_UPDATEMODE)
+        assertEquals(client.devices.value.map { it.id }, updates.map { it.deviceId })
+        assertTrue(updates.all { LittleEndianReader(it.payload, 4).i32() == 0 })
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [0, 1, 6])
+    fun `profiles are not requested from servers without support`(version: Int) = test {
+        val server = profileServer(version, flags = ServerFlags.SUPPORTS_RGBCONTROLLER)
+        val client = client(server.port)
+        client.connect()
+
+        assertNull(client.listProfiles())
+        assertFalse(client.loadProfile("Night"))
+        client.refreshDevices() // anything sent before this has reached the server by now
+
+        assertTrue(server.packets(PacketId.PROFILEMANAGER_GET_PROFILE_LIST).isEmpty())
+        assertTrue(server.packets(PacketId.PROFILEMANAGER_LOAD_PROFILE).isEmpty())
+    }
+
+    @Test
+    fun `a profile rejected by a protocol 6 server is reported and nothing is applied`() = test {
+        val server = profileServer(6)
+        val client = client(server.port)
+        client.connect()
+        val rejected = async(start = CoroutineStart.UNDISPATCHED) {
+            client.events.filterIsInstance<ClientEvent.CommandRejected>().first()
+        }
+
+        assertFalse(client.loadProfile("Missing"))
+
+        assertEquals(PacketId.PROFILEMANAGER_LOAD_PROFILE, rejected.await().ack.ackedPacketId)
+        client.refreshDevices()
+        assertTrue(server.packets(PacketId.RGBCONTROLLER_UPDATEMODE).isEmpty())
+    }
+
+    @Test
+    fun `loading a profile is not completed by the ACK of another command`() = test {
+        val server = profileServer(6, loadDelay = 500)
+        server.devices = listOf(FakeOpenRgbServer.device(0, "Zero", 4))
+        server.profiles = mapOf("Night" to server.devices.map { it.copy(activeModeIndex = 0) })
+        val client = client(server.port)
+        client.connect()
+
+        val load = async { client.loadProfile("Night") }
+        eventually("load sent") { server.packets(PacketId.PROFILEMANAGER_LOAD_PROFILE).size == 1 }
+        client.updateLeds(0, intArrayOf(0x00FF00)) // its ACK has device id 0 like the one of the load
+
+        assertTrue(load.await())
+        assertEquals(0, client.devices.value.single().activeModeIndex)
+    }
+
+    @Test
+    fun `a device that could not be re-read is not overwritten with its old mode`() = test {
+        val server = profileServer(6)
+        val client = client(server.port, fastConfig.copy(requestTimeoutMillis = 500))
+        client.connect()
+        server.silentDeviceId = 200
+
+        assertTrue(client.loadProfile("Night"))
+
+        eventually("mode applied") { server.packets(PacketId.RGBCONTROLLER_UPDATEMODE).isNotEmpty() }
+        client.refreshDevices()
+        assertEquals(listOf(100), server.packets(PacketId.RGBCONTROLLER_UPDATEMODE).map { it.deviceId })
+    }
+
+    private companion object {
+        const val PROFILE_FLAGS = ServerFlags.SUPPORTS_RGBCONTROLLER or ServerFlags.SUPPORTS_PROFILEMANAGER
     }
 }

@@ -173,4 +173,12 @@ class RequestsTest {
         )
         assertFailsWith<IllegalArgumentException> { Requests.updateZoneMode(0, 1, -1, null, 5) }
     }
+
+    @Test
+    fun `profile list request is empty and load request carries the NUL-terminated name`() {
+        assertEquals(hex("4f524742 00000000 96000000 00000000").toHex(), Requests.requestProfileList().wire())
+        assertEquals(hex("4f524742 00000000 98000000 06000000  4e69676874 00").toHex(), Requests.loadProfile("Night").wire())
+        assertEquals(hex("4772c3bc6e 00").toHex(), Requests.loadProfile("Gr\u00fcn").payload.toHex())
+        assertFailsWith<IllegalArgumentException> { Requests.loadProfile("a\u0000b") }
+    }
 }
