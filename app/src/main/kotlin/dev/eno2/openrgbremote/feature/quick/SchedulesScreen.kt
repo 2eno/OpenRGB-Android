@@ -69,6 +69,9 @@ import dev.eno2.openrgbremote.core.domain.model.QuickAction
 import dev.eno2.openrgbremote.core.domain.model.Schedule
 import dev.eno2.openrgbremote.core.domain.repository.ScheduleRepository
 import dev.eno2.openrgbremote.core.domain.usecase.ObserveProfiles
+import dev.eno2.openrgbremote.quick.ScheduleOutcome
+import dev.eno2.openrgbremote.quick.ScheduleOutcomes
+import dev.eno2.openrgbremote.quick.ScheduleRun
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -77,7 +80,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.format.TextStyle
@@ -85,15 +91,21 @@ import javax.inject.Inject
 
 // ----------------------------------------------------------------------------------- list
 
-data class SchedulesUiState(val loading: Boolean = true, val schedules: List<Schedule> = emptyList(), val profiles: List<Profile> = emptyList())
+data class SchedulesUiState(
+    val loading: Boolean = true,
+    val schedules: List<Schedule> = emptyList(),
+    val profiles: List<Profile> = emptyList(),
+    val lastRuns: Map<Long, ScheduleRun> = emptyMap(),
+)
 
 @HiltViewModel
 class SchedulesViewModel @Inject constructor(
     private val schedules: ScheduleRepository,
     observeProfiles: ObserveProfiles,
+    outcomes: ScheduleOutcomes,
 ) : ViewModel() {
-    val state: StateFlow<SchedulesUiState> = combine(schedules.observeSchedules(), observeProfiles()) { list, profiles ->
-        SchedulesUiState(false, list, profiles.custom + profiles.builtIn)
+    val state: StateFlow<SchedulesUiState> = combine(schedules.observeSchedules(), observeProfiles(), outcomes.observe()) { list, profiles, lastRuns ->
+        SchedulesUiState(false, list, profiles.custom + profiles.builtIn, lastRuns)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SchedulesUiState())
 
     fun setEnabled(schedule: Schedule, enabled: Boolean) {
@@ -125,6 +137,25 @@ fun daysLabel(days: Set<DayOfWeek>): String {
 private fun timeLabel(time: LocalTime): String =
     time.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(LocalConfiguration.current.locales[0]))
 
+/** "Last run 22:03: no PC reached", or null if the run succeeded. A run before today is named with its date. */
+@Composable
+private fun failureLabel(run: ScheduleRun): String? {
+    val text = when (run.outcome) {
+        ScheduleOutcome.APPLIED -> return null
+        ScheduleOutcome.NO_PC -> R.string.schedule_failed_no_pc
+        ScheduleOutcome.TIMED_OUT -> R.string.schedule_failed_timeout
+        ScheduleOutcome.REFUSED -> R.string.schedule_failed_refused
+        ScheduleOutcome.PROFILE_MISSING -> R.string.schedule_failed_profile_missing
+    }
+    val at = Instant.ofEpochMilli(run.atMillis).atZone(ZoneId.systemDefault())
+    val time = if (at.toLocalDate() == LocalDate.now()) {
+        timeLabel(at.toLocalTime())
+    } else {
+        at.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withLocale(LocalConfiguration.current.locales[0]))
+    }
+    return stringResource(text, time)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SchedulesScreen(state: SchedulesUiState, onBack: () -> Unit, onEdit: (Long) -> Unit, onEnabled: (Schedule, Boolean) -> Unit) {
@@ -155,7 +186,8 @@ fun SchedulesScreen(state: SchedulesUiState, onBack: () -> Unit, onEdit: (Long) 
                 val time = timeLabel(schedule.time)
                 val days = daysLabel(schedule.days)
                 val action = quickActionName(schedule.action, state.profiles)
-                val description = stringResource(R.string.schedule_description, time, days, action)
+                val failure = state.lastRuns[schedule.id]?.let { failureLabel(it) }
+                val description = listOfNotNull(stringResource(R.string.schedule_description, time, days, action), failure).joinToString(". ")
                 Card(
                     onClick = { onEdit(schedule.id) },
                     modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(vertical = 6.dp).animateItem(),
@@ -165,7 +197,12 @@ fun SchedulesScreen(state: SchedulesUiState, onBack: () -> Unit, onEdit: (Long) 
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clearAndSetSemantics { contentDescription = description },
                         headlineContent = { Text(time, style = MaterialTheme.typography.headlineSmall) },
-                        supportingContent = { Text("$days · $action") },
+                        supportingContent = {
+                            Column {
+                                Text("$days · $action")
+                                failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                            }
+                        },
                         trailingContent = { Switch(checked = schedule.enabled, onCheckedChange = { onEnabled(schedule, it) }) },
                     )
                 }

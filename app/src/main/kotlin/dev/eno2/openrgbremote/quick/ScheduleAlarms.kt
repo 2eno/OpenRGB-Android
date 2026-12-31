@@ -9,6 +9,7 @@ import androidx.core.content.edit
 import androidx.core.content.getSystemService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.eno2.openrgbremote.core.domain.model.Schedule
+import dev.eno2.openrgbremote.core.domain.repository.ScheduleRepository
 import dev.eno2.openrgbremote.feature.quick.ScheduleAlarmCanceller
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -37,10 +38,14 @@ class ScheduleAlarms @Inject constructor(@ApplicationContext private val context
     /** Schedule id to last delivered occurrence in epoch milliseconds. */
     private val delivered = context.getSharedPreferences(DELIVERED_PREFS, Context.MODE_PRIVATE)
 
+    /** Cleared here too: deleting a profile removes its schedules without calling [cancel]. */
+    private val outcomes = ScheduleOutcomes(context)
+
     @Synchronized
     fun sync(schedules: List<Schedule>, now: ZonedDateTime = ZonedDateTime.now()) {
         val active = schedules.filter { it.nextTrigger(now) != null }
-        (planned.all.keys.map { it.toLong() } - active.map { it.id }.toSet()).forEach(::cancel)
+        (planned.all.keys.map { it.toLong() } - active.map { it.id }.toSet()).forEach(::disarm)
+        outcomes.retain(schedules.map { it.id }.toSet())
         active.forEach { plan(it, now) }
     }
 
@@ -61,8 +66,15 @@ class ScheduleAlarms @Inject constructor(@ApplicationContext private val context
         return !duplicate
     }
 
+    /** For a deleted schedule: also forgets its last run. */
     @Synchronized
     override fun cancel(id: Long) {
+        disarm(id)
+        outcomes.remove(id)
+    }
+
+    /** Cancels the alarm; a disabled schedule keeps its last run. */
+    private fun disarm(id: Long) {
         planned.edit { remove(id.toString()) }
         delivered.edit { remove(id.toString()) }
         alarms.cancel(pendingIntent(id))
@@ -79,7 +91,7 @@ class ScheduleAlarms @Inject constructor(@ApplicationContext private val context
     }
 
     private fun plan(schedule: Schedule, now: ZonedDateTime) {
-        val occurrence = dueOccurrence(schedule, now) ?: schedule.nextTrigger(now) ?: return cancel(schedule.id)
+        val occurrence = dueOccurrence(schedule, now) ?: schedule.nextTrigger(now) ?: return disarm(schedule.id)
         val millis = occurrence.toInstant().toEpochMilli()
         planned.edit { putLong(schedule.id.toString(), millis) }
         alarms.setWindow(AlarmManager.RTC_WAKEUP, millis, WINDOW_MILLIS, pendingIntent(schedule.id, millis))
@@ -111,10 +123,8 @@ class ScheduleReceiver : BroadcastReceiver() {
         val pending = goAsync()
         entry.scope().launch {
             try {
-                entry.schedules().getSchedule(id)?.takeIf { it.enabled && entry.scheduleAlarms().deliver(it, occurrence) }?.let { schedule ->
-                    // goAsync() leaves about 10 s before Android considers the receiver hung.
-                    entry.runner().runScheduled(schedule.action, RECEIVER_BUDGET_MILLIS)
-                }
+                // goAsync() leaves about 10 s before Android considers the receiver hung.
+                runDueSchedule(id, occurrence, RECEIVER_BUDGET_MILLIS, entry.schedules(), entry.scheduleAlarms(), entry.runner(), entry.scheduleOutcomes())
             } finally {
                 pending.finish()
             }
@@ -129,6 +139,23 @@ class ScheduleReceiver : BroadcastReceiver() {
         /** The occurrence an alarm was set for, or null if it was set by a version that did not record it. */
         fun occurrence(intent: Intent): Long? = intent.getLongExtra(EXTRA_OCCURRENCE, -1).takeIf { it >= 0 }
     }
+}
+
+/** Runs the schedule whose alarm arrived, if it is still due, and stores how that went. */
+internal suspend fun runDueSchedule(
+    id: Long,
+    occurrence: Long?,
+    budgetMillis: Long,
+    schedules: ScheduleRepository,
+    alarms: ScheduleAlarms,
+    runner: QuickActionRunner,
+    outcomes: ScheduleOutcomes,
+    clock: () -> Long = System::currentTimeMillis,
+) {
+    val schedule = schedules.getSchedule(id)?.takeIf { it.enabled && alarms.deliver(it, occurrence) } ?: return
+    val result = runner.runScheduled(schedule.action, budgetMillis)
+    // It may have been deleted while it ran.
+    if (schedules.getSchedule(id) != null) outcomes.record(id, ScheduleRun(clock(), scheduleOutcome(result)))
 }
 
 /** Alarms do not survive reboots, and time or zone changes shift every trigger. */

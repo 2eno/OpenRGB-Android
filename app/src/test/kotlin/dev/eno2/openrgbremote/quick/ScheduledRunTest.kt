@@ -1,6 +1,15 @@
 package dev.eno2.openrgbremote.quick
 
 import android.util.Log
+import java.time.LocalTime
+import java.time.DayOfWeek
+import org.robolectric.annotation.Config
+import dev.eno2.openrgbremote.core.domain.testing.FakeScheduleRepository
+import dev.eno2.openrgbremote.core.domain.repository.ScheduleRepository
+import dev.eno2.openrgbremote.core.domain.model.Schedule
+import androidx.test.core.app.ApplicationProvider
+import android.content.Context
+import android.app.Application
 import dev.eno2.openrgbremote.core.data.connection.ConnectionKeepAlive
 import dev.eno2.openrgbremote.core.domain.model.ConnectionStatus
 import dev.eno2.openrgbremote.core.domain.model.EffectConfig
@@ -40,6 +49,8 @@ import kotlin.test.assertTrue
 /** Scheduled actions have to finish within the time Android gives a broadcast receiver. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
+// The real application syncs its empty database in the background, which would drop the stored outcomes.
+@Config(application = Application::class)
 class ScheduledRunTest {
 
     private val connections = FakeConnectionRepository().apply {
@@ -53,6 +64,7 @@ class ScheduledRunTest {
     /** How long loading a profile takes, to make a run exceed its budget. */
     private var loadMillis = 0L
     private var refuseService = false
+    private var refuseStop = false
     private val dynamic = Profile(2, "Waves", listOf(0xFF0000, 0x0000FF), animation = ProfileAnimation(EffectId.BREATHING))
     // As "Save as profile" stores it: the rainbow has no palette, so the colors are a white placeholder.
     private val rainbow = Profile(3, "Rainbow", listOf(0xFFFFFF), animation = ProfileAnimation(EffectId.RAINBOW_WAVE))
@@ -69,7 +81,10 @@ class ScheduledRunTest {
             // Like ServiceEffectLauncher: the engine starts, then Android refuses the service.
             check(!refuseService) { "startForegroundService() not allowed" }
         }
-        override fun stop() = effects.stop()
+        override fun stop() {
+            check(!refuseStop) { "not allowed from the background" }
+            effects.stop()
+        }
     }
     private val runner = QuickActionRunner(
         connections,
@@ -164,5 +179,71 @@ class ScheduledRunTest {
 
         assertEquals(QuickActionResult.Missing, runner.runScheduled(QuickAction.ApplyProfile(99), 9_000))
         assertTrue(warnings().single().contains("deleted"), warnings().toString())
+    }
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val outcomes = ScheduleOutcomes(context)
+    private val alarms = ScheduleAlarms(context)
+    private val connected = mapOf(1L to ConnectionStatus.Connected(6, null, null))
+
+    private fun schedule(action: QuickAction) = Schedule(1, LocalTime.of(22, 0), DayOfWeek.entries.toSet(), action)
+
+    private suspend fun runDue(schedules: ScheduleRepository, at: Long) =
+        runDueSchedule(1, null, 9_000, schedules, alarms, runner, outcomes) { at }
+
+    private suspend fun storedAfter(action: QuickAction, at: Long = 1_000): ScheduleRun? {
+        runDue(FakeScheduleRepository(listOf(schedule(action))), at)
+        return outcomes.all()[1]
+    }
+
+    @Test
+    fun `a successful run is stored with its time`() = runTest {
+        connections.statuses.value = connected
+        assertEquals(ScheduleRun(1_000, ScheduleOutcome.APPLIED), storedAfter(QuickAction.ApplyProfile(1)))
+    }
+
+    @Test
+    fun `a run that reached no PC is stored`() = runTest {
+        assertEquals(ScheduleRun(1_000, ScheduleOutcome.NO_PC), storedAfter(QuickAction.Off))
+    }
+
+    @Test
+    fun `a run that timed out is stored`() = runTest {
+        connections.statuses.value = connected
+        loadMillis = 20_000
+        assertEquals(ScheduleRun(1_000, ScheduleOutcome.TIMED_OUT), storedAfter(QuickAction.ApplyProfile(1)))
+    }
+
+    @Test
+    fun `a refused run is stored`() = runTest {
+        connections.statuses.value = connected
+        refuseStop = true // schedules start no effects, but applying colors stops a running one
+        assertEquals(ScheduleRun(1_000, ScheduleOutcome.REFUSED), storedAfter(QuickAction.Off))
+    }
+
+    @Test
+    fun `a run with a missing profile is stored`() = runTest {
+        connections.statuses.value = connected
+        assertEquals(ScheduleRun(1_000, ScheduleOutcome.PROFILE_MISSING), storedAfter(QuickAction.ApplyProfile(99)))
+    }
+
+    @Test
+    fun `a later success replaces an earlier failure`() = runTest {
+        assertEquals(ScheduleRun(1_000, ScheduleOutcome.NO_PC), storedAfter(QuickAction.Off, at = 1_000))
+        connections.statuses.value = connected
+        assertEquals(ScheduleRun(2_000, ScheduleOutcome.APPLIED), storedAfter(QuickAction.Off, at = 2_000))
+    }
+
+    @Test
+    fun `nothing is stored for a schedule deleted while it ran`() = runTest {
+        connections.statuses.value = connected
+        loadMillis = 400
+        val schedules = FakeScheduleRepository(listOf(schedule(QuickAction.ApplyProfile(1))))
+        val run = async { runDue(schedules, 1_000) }
+        advanceTimeBy(100)
+        schedules.delete(1)
+        run.await()
+
+        assertEquals(emptyMap(), outcomes.all())
     }
 }

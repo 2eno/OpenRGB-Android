@@ -220,6 +220,10 @@
     <string name="schedule_enabled">Zeitplan aktiv</string>
     <string name="schedule_delete_title">Diesen Zeitplan löschen?</string>
     <string name="schedule_description">%1$s, %2$s: %3$s</string>
+    <string name="schedule_failed_no_pc">Letzter Lauf %1$s: kein PC erreicht</string>
+    <string name="schedule_failed_timeout">Letzter Lauf %1$s: Zeitüberschreitung</string>
+    <string name="schedule_failed_refused">Letzter Lauf %1$s: von Android abgelehnt</string>
+    <string name="schedule_failed_profile_missing">Letzter Lauf %1$s: Profil fehlt</string>
     <string name="status_connected">Verbunden</string>
     <string name="status_connecting">Verbinde…</string>
     <string name="status_offline">Getrennt</string>

@@ -232,6 +232,10 @@ S = {
     "schedule_enabled": ("Schedule active", "Zeitplan aktiv"),
     "schedule_delete_title": ("Delete this schedule?", "Diesen Zeitplan löschen?"),
     "schedule_description": ("%1$s, %2$s: %3$s", "%1$s, %2$s: %3$s"),
+    "schedule_failed_no_pc": ("Last run %1$s: no PC reached", "Letzter Lauf %1$s: kein PC erreicht"),
+    "schedule_failed_timeout": ("Last run %1$s: timed out", "Letzter Lauf %1$s: Zeitüberschreitung"),
+    "schedule_failed_refused": ("Last run %1$s: refused by Android", "Letzter Lauf %1$s: von Android abgelehnt"),
+    "schedule_failed_profile_missing": ("Last run %1$s: profile missing", "Letzter Lauf %1$s: Profil fehlt"),
 
     "status_connected": ("Connected", "Verbunden"),
     "status_connecting": ("Connecting…", "Verbinde…"),
