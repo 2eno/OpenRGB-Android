@@ -21,6 +21,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -61,6 +62,8 @@ interface AudioLevelSource {
  *   continues the animation instead of restarting it.
  * - Failures never leave the effect job: a broken microphone counts as unavailable and the effect
  *   goes on without audio, any other error stops the effect.
+ * - An effect without any target device (PC shut down, connection lost) stops after
+ *   [noTargetsTimeoutMillis]; a target returning before that resets the timer.
  */
 @OptIn(ExperimentalCoroutinesApi::class, kotlinx.coroutines.FlowPreview::class)
 class EffectEngine(
@@ -72,6 +75,7 @@ class EffectEngine(
     private val scope: CoroutineScope,
     private val loop: EffectLoop<DeviceKey> = EffectLoop(),
     private val store: EffectParamsStore = EffectParamsStore.None,
+    private val noTargetsTimeoutMillis: Long = NO_TARGETS_TIMEOUT_MILLIS,
 ) : EffectController {
 
     private val _state = MutableStateFlow<EffectState>(EffectState.Idle)
@@ -113,20 +117,20 @@ class EffectEngine(
         _state.value = EffectState.Running(config)
         job = scope.launch {
             try {
-                runEffect()
+                runEffect(currentCoroutineContext().job)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Effect failed, stopping it", e)
-                stopFailed(currentCoroutineContext().job)
+                stopRun(currentCoroutineContext().job)
             }
         }
     }
 
-    /** Stops the effect unless [failed] has already been replaced by a newer run. */
+    /** Stops the effect unless [run] has already been replaced by a newer run. */
     @Synchronized
-    private fun stopFailed(failed: Job) {
-        if (job === failed) stop()
+    private fun stopRun(run: Job) {
+        if (job === run) stop()
     }
 
     @Synchronized
@@ -144,9 +148,10 @@ class EffectEngine(
     private companion object {
         const val TAG = "EffectEngine"
         const val SAVE_DELAY_MILLIS = 1_000L
+        const val NO_TARGETS_TIMEOUT_MILLIS = 5 * 60_000L
     }
 
-    private suspend fun runEffect() = coroutineScope {
+    private suspend fun runEffect(run: Job) = coroutineScope {
         val targets: StateFlow<List<RenderTarget<DeviceKey>>> = combine(devices, selection) { list, selected ->
             list.filter { remote ->
                 remote.device.ledCount > 0 && remote.device.directModeIndex() != null && (selected == null || remote.key in selected)
@@ -173,6 +178,15 @@ class EffectEngine(
                             audioFailed.value = true
                         }
                         .collect { audioLevels.value = it }
+                }
+            }
+        }
+        launch {
+            targets.map { it.isEmpty() }.distinctUntilChanged().collectLatest { empty ->
+                if (empty) {
+                    delay(noTargetsTimeoutMillis)
+                    Log.i(TAG, "No target device left, stopping the effect")
+                    stopRun(run)
                 }
             }
         }
