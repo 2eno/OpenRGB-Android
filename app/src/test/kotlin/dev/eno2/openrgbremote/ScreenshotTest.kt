@@ -12,6 +12,8 @@ import dev.eno2.openrgbremote.feature.quick.SchedulesUiState
 import dev.eno2.openrgbremote.feature.quick.ScheduleEditScreen
 import dev.eno2.openrgbremote.feature.quick.ScheduleEditUiState
 import dev.eno2.openrgbremote.feature.quick.ScheduleEditActions
+import dev.eno2.openrgbremote.quick.ScheduleOutcome
+import dev.eno2.openrgbremote.quick.ScheduleRun
 import java.time.DayOfWeek
 import dev.eno2.openrgbremote.feature.settings.SettingsScreen
 import java.time.LocalTime
@@ -453,7 +455,8 @@ class ScreenshotTest {
 
     @Test
     fun schedules_de() = capture("schedules_de", "+de") {
-        SchedulesScreen(SchedulesUiState(false, schedules, allProfiles), onBack = {}, onEdit = {}, onEnabled = { _, _ -> })
+        val lastRuns = mapOf(2L to ScheduleRun(System.currentTimeMillis(), ScheduleOutcome.NO_PC))
+        SchedulesScreen(SchedulesUiState(false, schedules, allProfiles, lastRuns), onBack = {}, onEdit = {}, onEnabled = { _, _ -> })
     }
 
     @Test

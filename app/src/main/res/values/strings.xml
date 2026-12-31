@@ -221,6 +221,10 @@
     <string name="schedule_enabled">Schedule active</string>
     <string name="schedule_delete_title">Delete this schedule?</string>
     <string name="schedule_description">%1$s, %2$s: %3$s</string>
+    <string name="schedule_failed_no_pc">Last run %1$s: no PC reached</string>
+    <string name="schedule_failed_timeout">Last run %1$s: timed out</string>
+    <string name="schedule_failed_refused">Last run %1$s: refused by Android</string>
+    <string name="schedule_failed_profile_missing">Last run %1$s: profile missing</string>
     <string name="status_connected">Connected</string>
     <string name="status_connecting">Connecting…</string>
     <string name="status_offline">Disconnected</string>

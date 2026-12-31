@@ -261,7 +261,9 @@ Profile und Effekte kommen als weitere Tabs hinzu, sobald sie umgesetzt sind.
   geplante Vorkommen bleibt bis zur Zustellung gespeichert, damit ein Neuaufbau innerhalb des
   10-Minuten-Fensters keine fällige Ausführung überspringt. Der
   nächste Auslösezeitpunkt wird mit `ZonedDateTime` berechnet, Sommerzeit-Lücken verschieben die
-  Zeit auf die nächste gültige Minute.
+  Zeit auf die nächste gültige Minute. Der Ausgang
+  des letzten Laufs steht je Zeitplan in SharedPreferences, und die Liste zeigt an, wenn er
+  fehlgeschlagen ist.
 * **Effekt-Service** (`EffectService`, Typ `connectedDevice`, bei Musik zusätzlich `microphone`)
   für laufende dynamische Effekte, mit Benachrichtigung inklusive Stopp-Aktion.
 

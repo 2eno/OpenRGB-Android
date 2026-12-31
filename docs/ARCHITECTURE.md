@@ -255,7 +255,8 @@ are added as further tabs once they are implemented.
   (`goAsync`) runs the action and schedules the next occurrence; after a reboot, time or time zone
   change, or an app update, all alarms are rebuilt. The planned occurrence is stored until it is
   delivered, so rebuilding within the 10-minute window does not skip a due run. The next trigger is computed with
-  `ZonedDateTime`, so daylight saving gaps shift the time to the next valid minute.
+  `ZonedDateTime`, so daylight saving gaps shift the time to the next valid minute. The outcome of
+  the last run is kept per schedule in SharedPreferences, and the list says when it failed.
 * **Effect service** (`EffectService`, type `connectedDevice`, additionally `microphone` for
   music) for running dynamic effects, with a notification including a stop action.
 

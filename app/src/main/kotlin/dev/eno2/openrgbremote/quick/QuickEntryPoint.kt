@@ -23,6 +23,7 @@ interface QuickEntryPoint {
     fun schedules(): ScheduleRepository
     fun profiles(): ProfileRepository
     fun scheduleAlarms(): ScheduleAlarms
+    fun scheduleOutcomes(): ScheduleOutcomes
 
     @ApplicationScope fun scope(): CoroutineScope
 
