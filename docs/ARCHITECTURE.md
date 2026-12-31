@@ -199,6 +199,9 @@ concrete suggestion.
 * Starting again while an effect is running takes over effect, parameters and targets without a restart.
 * While an effect is running, the engine holds a **keep-alive** on the `ConnectionManager`: the
   connections stay open in the background too.
+* **No targets:** if no target device is left for 5 minutes (PC shut down, connection lost, or
+  none connected when the effect was started), the effect stops and releases the keep-alive. A
+  target that returns before that resets the timer.
 * The microphone is only recorded while the music effect is running. The audio data never leaves
   the device; the effect only receives 16 level values.
 * **Manual control ends the effect:** setting a color, applying a profile or choosing a hardware

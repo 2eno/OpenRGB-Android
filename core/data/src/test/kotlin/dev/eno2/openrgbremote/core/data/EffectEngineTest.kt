@@ -69,6 +69,7 @@ class EffectEngineTest {
     private fun TestScope.engine(
         audio: AudioLevelSource = FakeAudio(true),
         lighting: LightingRepository = this@EffectEngineTest.lighting,
+        noTargetsTimeoutMillis: Long = 10_000,
     ) = EffectEngine(
         devices = devices,
         lighting = lighting,
@@ -77,6 +78,7 @@ class EffectEngineTest {
         audio = audio,
         scope = backgroundScope,
         loop = EffectLoop { testScheduler.currentTime * 1_000_000 },
+        noTargetsTimeoutMillis = noTargetsTimeoutMillis,
     )
 
     private fun frames(name: String) = lighting.calls.count { it.startsWith("frame $name ") }
@@ -228,6 +230,86 @@ class EffectEngineTest {
         assertTrue(frames("Debug Keyboard") > 0)
         engine.stop()
         assertEquals(0, keepAlives)
+    }
+
+    @Test
+    fun `effect stops once all targets have been gone for the grace period`() = runTest {
+        var closed = 0
+        val engine = EffectEngine(
+            devices, lighting, { Closeable { closed++ } }, fps, FakeAudio(true), backgroundScope,
+            EffectLoop { testScheduler.currentTime * 1_000_000 }, noTargetsTimeoutMillis = 10_000,
+        )
+        engine.start(EffectConfig(EffectId.RAINBOW_WAVE))
+        advanceTimeBy(1_000)
+        devices.value = emptyList()
+        advanceTimeBy(9_999)
+        assertIs<EffectState.Running>(engine.state.value)
+        assertEquals(0, closed)
+        advanceTimeBy(2)
+        assertEquals(EffectState.Idle, engine.state.value)
+        assertEquals(1, closed)
+
+        advanceTimeBy(60_000)
+        engine.stop()
+        assertEquals(1, closed, "the keep-alive is closed exactly once")
+    }
+
+    @Test
+    fun `a device returning within the grace period keeps the effect running`() = runTest {
+        val all = devices.value
+        val engine = engine()
+        engine.start(EffectConfig(EffectId.RAINBOW_WAVE))
+        advanceTimeBy(1_000)
+        devices.value = emptyList()
+        advanceTimeBy(9_000)
+        val before = frames("Debug Keyboard")
+        devices.value = all
+        advanceTimeBy(5_000)
+        assertIs<EffectState.Running>(engine.state.value)
+        assertTrue(frames("Debug Keyboard") > before, "frames are sent again")
+
+        devices.value = emptyList()
+        advanceTimeBy(9_000)
+        assertIs<EffectState.Running>(engine.state.value, "the timer started over")
+        assertEquals(1, keepAlives)
+        engine.stop()
+    }
+
+    @Test
+    fun `changing parameters while targets exist never stops the effect`() = runTest {
+        val engine = engine()
+        for (step in 1..30) {
+            engine.start(EffectConfig(EffectId.RAINBOW_WAVE, EffectParams(speed = 1f + step / 30f)))
+            advanceTimeBy(1_000)
+        }
+        assertIs<EffectState.Running>(engine.state.value)
+        assertEquals(1, keepAlives)
+        engine.stop()
+    }
+
+    @Test
+    fun `effect started without any device stops after the grace period`() = runTest {
+        devices.value = emptyList()
+        val engine = engine()
+        engine.start(EffectConfig(EffectId.RAINBOW_WAVE))
+        advanceTimeBy(9_999)
+        assertIs<EffectState.Running>(engine.state.value)
+        advanceTimeBy(2)
+        assertEquals(EffectState.Idle, engine.state.value)
+        assertEquals(0, keepAlives)
+    }
+
+    @Test
+    fun `a new run gets its own grace period`() = runTest {
+        devices.value = emptyList()
+        val engine = engine()
+        engine.start(EffectConfig(EffectId.RAINBOW_WAVE))
+        advanceTimeBy(9_000)
+        engine.stop()
+        engine.start(EffectConfig(EffectId.RAINBOW_WAVE))
+        advanceTimeBy(9_000)
+        assertIs<EffectState.Running>(engine.state.value)
+        engine.stop()
     }
 
     private class MemoryStore(var stored: Map<EffectId, EffectParams> = emptyMap()) : EffectParamsStore {
