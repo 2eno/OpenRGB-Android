@@ -437,6 +437,7 @@ PLURALS = {
     "more_leds": ({"one": "+%d more", "other": "+%d more"}, {"one": "+%d weitere", "other": "+%d weitere"}),
     "profile_applied": ({"one": "Applied to %d device", "other": "Applied to %d devices"}, {"one": "Auf %d Gerät angewendet", "other": "Auf %d Geräte angewendet"}),
     "profile_imported": ({"one": "%d profile imported", "other": "%d profiles imported"}, {"one": "%d Profil importiert", "other": "%d Profile importiert"}),
+    "profile_import_skipped": ({"one": "%d skipped", "other": "%d skipped"}, {"one": "%d übersprungen", "other": "%d übersprungen"}),
     "effect_device_count": ({"one": "on %d device", "other": "on %d devices"}, {"one": "auf %d Gerät", "other": "auf %d Geräten"}),
     "servers_saved": ({"one": "%d PC saved", "other": "%d PCs saved"}, {"one": "%d PC gespeichert", "other": "%d PCs gespeichert"}),
 }

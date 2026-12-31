@@ -28,7 +28,7 @@ data class ApplyTargetOption(val key: DeviceKey, val label: String, val type: De
 sealed interface ProfilesMessage {
     data class Applied(val devices: Int) : ProfilesMessage
     data object NotReached : ProfilesMessage
-    data class Imported(val count: Int) : ProfilesMessage
+    data class Imported(val count: Int, val skipped: Int = 0) : ProfilesMessage
     data class ImportFailed(val error: ProfileImportError) : ProfilesMessage
     data object ImportUnreadable : ProfilesMessage
     data object ImportTooLarge : ProfilesMessage
@@ -105,7 +105,7 @@ class ProfilesViewModel @Inject constructor(
             ImportFile.TooLarge -> message.value = ProfilesMessage.ImportTooLarge
             is ImportFile.Content -> viewModelScope.launch {
                 message.value = when (val result = importProfiles(file.json)) {
-                    is ImportProfilesResult.Imported -> ProfilesMessage.Imported(result.count)
+                    is ImportProfilesResult.Imported -> ProfilesMessage.Imported(result.count, result.skipped)
                     is ImportProfilesResult.Failed -> ProfilesMessage.ImportFailed(result.error)
                 }
             }

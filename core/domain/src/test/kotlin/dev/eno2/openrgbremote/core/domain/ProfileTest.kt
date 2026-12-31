@@ -210,8 +210,13 @@ class ProfileTest {
             override fun decode(json: String) = result
         }
         val import = ImportProfiles(repo, codec, SaveProfile(repo))
-        assertEquals(ImportProfilesResult.Imported(2), import("{}"))
+        assertEquals(ImportProfilesResult.Imported(2, skipped = 1), import("{}"), "the nameless profile cannot be saved")
         assertEquals(listOf("Desk", "Desk 2", "Desk 3"), repo.profiles.value.map { it.name })
+
+        codec.result = ProfileDecodeResult.Success(listOf(Profile(name = "A", colors = listOf(2)), Profile(name = "", colors = listOf(3))), skipped = 2)
+        assertEquals(ImportProfilesResult.Imported(1, skipped = 3), import("{}"), "codec and rejected saves add up")
+        codec.result = ProfileDecodeResult.Success(listOf(Profile(name = "B", colors = listOf(2))))
+        assertEquals(ImportProfilesResult.Imported(1, skipped = 0), import("{}"))
 
         codec.result = ProfileDecodeResult.Failure(ProfileImportError.NEWER_VERSION)
         assertEquals(ImportProfilesResult.Failed(ProfileImportError.NEWER_VERSION), import("{}"))

@@ -17,12 +17,14 @@ class ProfileImportMessageTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private fun assertTooLargeMessage(text: String) {
+    private fun assertMessage(message: ProfilesMessage, text: String) {
         compose.setContent {
-            ProfilesScreen(ProfilesUiState(loading = false, message = ProfilesMessage.ImportTooLarge), ProfilesActions())
+            ProfilesScreen(ProfilesUiState(loading = false, message = message), ProfilesActions())
         }
         compose.onNodeWithText(text).assertExists()
     }
+
+    private fun assertTooLargeMessage(text: String) = assertMessage(ProfilesMessage.ImportTooLarge, text)
 
     @Test
     fun `oversized import message in English`() =
@@ -32,4 +34,17 @@ class ProfileImportMessageTest {
     @Config(qualifiers = "de")
     fun `oversized import message in German`() =
         assertTooLargeMessage("Die Datei ist zu groß (maximal: 1.000.000 Byte).")
+
+    @Test
+    fun `complete import message is unchanged`() =
+        assertMessage(ProfilesMessage.Imported(3), "3 profiles imported")
+
+    @Test
+    fun `partial import message in English`() =
+        assertMessage(ProfilesMessage.Imported(3, skipped = 2), "3 profiles imported, 2 skipped")
+
+    @Test
+    @Config(qualifiers = "de")
+    fun `partial import message in German`() =
+        assertMessage(ProfilesMessage.Imported(1, skipped = 1), "1 Profil importiert, 1 übersprungen")
 }

@@ -166,7 +166,14 @@ private fun messageText(message: ProfilesMessage?): String? = when (message) {
     null -> null
     is ProfilesMessage.Applied -> pluralStringResource(R.plurals.profile_applied, message.devices, message.devices)
     ProfilesMessage.NotReached -> stringResource(R.string.profile_not_applied)
-    is ProfilesMessage.Imported -> pluralStringResource(R.plurals.profile_imported, message.count, message.count)
+    is ProfilesMessage.Imported -> {
+        val imported = pluralStringResource(R.plurals.profile_imported, message.count, message.count)
+        if (message.skipped > 0) {
+            "$imported, " + pluralStringResource(R.plurals.profile_import_skipped, message.skipped, message.skipped)
+        } else {
+            imported
+        }
+    }
     is ProfilesMessage.ImportFailed -> stringResource(
         when (message.error) {
             ProfileImportError.NOT_JSON -> R.string.profile_import_not_json
