@@ -46,6 +46,21 @@ public object Requests {
     public fun requestRescanDevices(): Packet = Packet(0, PacketId.REQUEST_RESCAN_DEVICES)
 
     /**
+     * `PROFILEMANAGER_GET_PROFILE_LIST` (v2+): empty, in every version
+     * (`Documentation/OpenRGBSDK.md`, section "NET_PACKET_ID_PROFILEMANAGER_GET_PROFILE_LIST").
+     */
+    public fun requestProfileList(): Packet = Packet(0, PacketId.PROFILEMANAGER_GET_PROFILE_LIST)
+
+    /**
+     * `PROFILEMANAGER_LOAD_PROFILE` (v2+): the NUL-terminated profile name, in every version
+     * (`Documentation/OpenRGBSDK.md`, section "NET_PACKET_ID_PROFILEMANAGER_LOAD_PROFILE").
+     */
+    public fun loadProfile(name: String): Packet {
+        require('\u0000' !in name) { "Profile name must not contain NUL" }
+        return Packet(0, PacketId.PROFILEMANAGER_LOAD_PROFILE, LittleEndianWriter(name.length + 1).cString(name).toByteArray())
+    }
+
+    /**
      * `RGBCONTROLLER_UPDATELEDS`: `data_size(u32) num_colors(u16) RGBColor[num_colors]`.
      * [colors] are `0xRRGGBB`; the number must not exceed the device's LED count.
      */

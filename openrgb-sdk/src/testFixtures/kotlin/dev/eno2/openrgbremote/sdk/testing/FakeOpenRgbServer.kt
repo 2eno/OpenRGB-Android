@@ -8,6 +8,7 @@ import dev.eno2.openrgbremote.sdk.model.ModeFlags
 import dev.eno2.openrgbremote.sdk.model.OpenRgbDevice
 import dev.eno2.openrgbremote.sdk.model.Zone
 import dev.eno2.openrgbremote.sdk.model.ZoneType
+import dev.eno2.openrgbremote.sdk.protocol.AckStatus
 import dev.eno2.openrgbremote.sdk.protocol.DeviceCodec
 import dev.eno2.openrgbremote.sdk.protocol.LittleEndianReader
 import dev.eno2.openrgbremote.sdk.protocol.LittleEndianWriter
@@ -15,6 +16,7 @@ import dev.eno2.openrgbremote.sdk.protocol.Packet
 import dev.eno2.openrgbremote.sdk.protocol.PacketHeader
 import dev.eno2.openrgbremote.sdk.protocol.PacketId
 import dev.eno2.openrgbremote.sdk.protocol.ProtocolConstants
+import dev.eno2.openrgbremote.sdk.protocol.ServerFlags
 import dev.eno2.openrgbremote.sdk.protocol.UpdateReason
 import java.io.DataInputStream
 import java.io.OutputStream
@@ -41,6 +43,9 @@ class FakeOpenRgbServer(
     private val ackDelayMillis: Long = 0,
     /** 0 picks a free port; a fixed port lets tests simulate a server coming back. */
     fixedPort: Int = 0,
+    /** Sent in SET_SERVER_FLAGS (protocol 6). */
+    private val serverFlags: Int = ServerFlags.SUPPORTS_RGBCONTROLLER,
+    private val profileLoadDelayMillis: Long = 0,
 ) : AutoCloseable {
 
     class Received(val connection: Int, val packet: Packet, val clientVersion: Int)
@@ -68,6 +73,9 @@ class FakeOpenRgbServer(
     val clientNames = CopyOnWriteArrayList<String>()
 
     @Volatile var devices: List<OpenRgbDevice> = devices
+
+    /** Saved profiles by name: the device states that loading one puts in place. */
+    @Volatile var profiles: Map<String, List<OpenRgbDevice>> = emptyMap()
 
     /** When true the server swallows every packet without answering (simulates a hung PC). */
     @Volatile var unresponsive = false
@@ -137,7 +145,7 @@ class FakeOpenRgbServer(
             }
             PacketId.SET_CLIENT_NAME -> clientNames += LittleEndianReader(packet.payload).rawString(packet.payload.size)
             PacketId.SET_CLIENT_FLAGS ->
-                if (c.clientVersion >= 6) c.send(Packet(0, PacketId.SET_SERVER_FLAGS, LittleEndianWriter().i32(1).toByteArray()))
+                if (c.clientVersion >= 6) c.send(Packet(0, PacketId.SET_SERVER_FLAGS, LittleEndianWriter().i32(serverFlags).toByteArray()))
             PacketId.SET_CLIENT_HOSTNAME ->
                 if (c.clientVersion >= 6) c.send(Packet(0, PacketId.SET_SERVER_HOSTNAME, LittleEndianWriter().cString("fakehost").toByteArray()))
             PacketId.REQUEST_CONTROLLER_COUNT -> {
@@ -155,6 +163,26 @@ class FakeOpenRgbServer(
                 if (index >= 0 && packet.deviceId != silentDeviceId) {
                     c.send(Packet(packet.deviceId, PacketId.REQUEST_CONTROLLER_DATA, DeviceCodec.encodeControllerData(devices[index], version)))
                 }
+            }
+            PacketId.PROFILEMANAGER_GET_PROFILE_LIST -> {
+                val w = LittleEndianWriter().i32(0).u16(profiles.size)
+                profiles.keys.forEach { w.string16(it) }
+                w.patchI32(0, w.size)
+                c.send(Packet(0, PacketId.PROFILEMANAGER_GET_PROFILE_LIST, w.toByteArray()))
+            }
+            PacketId.PROFILEMANAGER_LOAD_PROFILE -> {
+                val state = profiles[LittleEndianReader(packet.payload).rawString(packet.payload.size)]
+                if (c.clientVersion >= 6) {
+                    // OpenRGB 1.0 loads on its own thread: later packets are handled first, the ACK follows the load.
+                    thread(isDaemon = true) {
+                        Thread.sleep(profileLoadDelayMillis)
+                        state?.let { devices = it }
+                        val status = if (state == null) AckStatus.ERROR_INVALID_DATA else AckStatus.OK
+                        runCatching { c.send(ack(packet, status)) }
+                    }
+                    return
+                }
+                state?.let { devices = it }
             }
             PacketId.RGBCONTROLLER_UPDATEMODE -> {
                 val index = indexOf(c, packet.deviceId)
@@ -186,10 +214,11 @@ class FakeOpenRgbServer(
                 if (ackDelayMillis > 0) Thread.sleep(ackDelayMillis)
             }
         }
-        if (c.clientVersion >= 6) {
-            c.send(Packet(packet.deviceId, PacketId.ACK, LittleEndianWriter().i32(packet.packetId).i32(0).toByteArray()))
-        }
+        if (c.clientVersion >= 6) c.send(ack(packet, AckStatus.OK))
     }
+
+    private fun ack(packet: Packet, status: AckStatus): Packet =
+        Packet(packet.deviceId, PacketId.ACK, LittleEndianWriter().i32(packet.packetId).i32(status.code).toByteArray())
 
     companion object {
         fun device(id: Int, name: String, ledCount: Int, type: DeviceType = DeviceType.LEDSTRIP): OpenRgbDevice = OpenRgbDevice(

@@ -13,6 +13,7 @@ import dev.eno2.openrgbremote.sdk.protocol.ProtocolException
 import dev.eno2.openrgbremote.sdk.protocol.ProtocolFeatures
 import dev.eno2.openrgbremote.sdk.protocol.Requests
 import dev.eno2.openrgbremote.sdk.protocol.Responses
+import dev.eno2.openrgbremote.sdk.protocol.ServerFlags
 import dev.eno2.openrgbremote.sdk.protocol.SignalUpdate
 import dev.eno2.openrgbremote.sdk.transport.PacketTransport
 import dev.eno2.openrgbremote.sdk.transport.SocketTransport
@@ -73,7 +74,12 @@ public class OpenRgbClient(
 
     private enum class Lifecycle { NEW, CONNECTING, CONNECTED, CLOSED }
 
-    private class PendingReply(val packetId: Int, val deviceId: Int?, val deferred: CompletableDeferred<Packet>)
+    private class PendingReply(
+        val packetId: Int,
+        val deviceId: Int?,
+        val accepts: (Packet) -> Boolean,
+        val deferred: CompletableDeferred<Packet>,
+    )
 
     /** Server facts that can arrive before [ServerInfo] exists (SET_SERVER_NAME follows the version reply immediately). */
     private data class ServerExtras(val name: String? = null, val hostname: String? = null, val flags: Int? = null)
@@ -442,6 +448,69 @@ public class OpenRgbClient(
     }
 
     // ------------------------------------------------------------------------------------
+    // Profiles (protocol 2+)
+    // ------------------------------------------------------------------------------------
+
+    /**
+     * Names of the profiles saved on the server (`PROFILEMANAGER_GET_PROFILE_LIST`).
+     *
+     * @return null if the server does not support profiles: protocol < 2, or a protocol 6 server
+     *   without `SUPPORTS_PROFILEMANAGER`.
+     */
+    public suspend fun listProfiles(): List<String>? {
+        ensureConnected()
+        if (!supportsProfiles()) return null
+        val reply = requestMutex.withLock {
+            exchange(Requests.requestProfileList(), PacketId.PROFILEMANAGER_GET_PROFILE_LIST, null, config.requestTimeoutMillis)
+        }
+        return Responses.profileList(reply)
+    }
+
+    /**
+     * Loads a profile saved on the server (`PROFILEMANAGER_LOAD_PROFILE`). As required by
+     * `Documentation/OpenRGBSDK.md` (section "NET_PACKET_ID_PROFILEMANAGER_LOAD_PROFILE"), all
+     * device states are then re-requested and `UpdateMode` is sent for every device to apply them.
+     *
+     * A protocol 6 server is waited for until it acknowledged the load. Older servers do not
+     * answer, so an unknown [name] goes unnoticed there.
+     *
+     * @return false if the server does not support profiles (see [listProfiles]) or rejected the
+     *   load; a rejection is also reported as [ClientEvent.CommandRejected].
+     */
+    public suspend fun loadProfile(name: String): Boolean {
+        ensureConnected()
+        if (!supportsProfiles()) return false
+        val request = Requests.loadProfile(name)
+        return requestMutex.withLock {
+            if (supportsAcks) {
+                // Protocol 6 servers load on a separate thread, so re-reading right away could
+                // return the old state. Other commands are acknowledged with device id 0 too.
+                val reply = exchange(request, PacketId.ACK, 0, config.requestTimeoutMillis) {
+                    Responses.ack(it).ackedPacketId == request.packetId
+                }
+                val ack = Responses.ack(reply)
+                if (ack.status != AckStatus.OK) {
+                    _events.tryEmit(ClientEvent.CommandRejected(ack))
+                    return@withLock false
+                }
+            } else {
+                send(request)
+            }
+            reloadDeviceList(refetchKnown = true).forEach { device ->
+                // A device that could not be re-read still has its old mode, which must not be sent back.
+                val mode = device.modes.getOrNull(device.activeModeIndex)
+                if (mode != null && device.id !in staleDevices) updateMode(device.id, device.activeModeIndex, mode)
+            }
+            true
+        }
+    }
+
+    private fun supportsProfiles(): Boolean =
+        ProtocolFeatures.hasProfiles(protocolVersion) &&
+            // Sent right after our SET_CLIENT_FLAGS, so it has arrived before connect() returns.
+            (protocolVersion < 6 || (serverExtras.get().flags ?: 0) and ServerFlags.SUPPORTS_PROFILEMANAGER != 0)
+
+    // ------------------------------------------------------------------------------------
     // Backpressure support (protocol 6+ ACKs)
     // ------------------------------------------------------------------------------------
 
@@ -503,7 +572,8 @@ public class OpenRgbClient(
     private fun dispatch(packet: Packet) {
         val waiting = pending.get()
         if (waiting != null && waiting.packetId == packet.packetId &&
-            (waiting.deviceId == null || waiting.deviceId == packet.deviceId)
+            (waiting.deviceId == null || waiting.deviceId == packet.deviceId) &&
+            waiting.accepts(packet)
         ) {
             if (pending.compareAndSet(waiting, null)) waiting.deferred.complete(packet)
             return
@@ -610,12 +680,24 @@ public class OpenRgbClient(
     }
 
     /** Sends [request] and waits for the reply; caller must hold [requestMutex] (except during connect). */
-    private suspend fun exchange(request: Packet, replyId: Int, replyDeviceId: Int?, timeoutMillis: Long): Packet =
-        exchangeOrNull(request, replyId, replyDeviceId, timeoutMillis)
+    private suspend fun exchange(
+        request: Packet,
+        replyId: Int,
+        replyDeviceId: Int?,
+        timeoutMillis: Long,
+        accepts: (Packet) -> Boolean = { true },
+    ): Packet =
+        exchangeOrNull(request, replyId, replyDeviceId, timeoutMillis, accepts)
             ?: throw OpenRgbException(ConnectionErrorReason.TIMEOUT, "No reply to ${PacketId.nameOf(request.packetId)} within $timeoutMillis ms")
 
-    private suspend fun exchangeOrNull(request: Packet, replyId: Int, replyDeviceId: Int?, timeoutMillis: Long): Packet? {
-        val entry = PendingReply(replyId, replyDeviceId, CompletableDeferred())
+    private suspend fun exchangeOrNull(
+        request: Packet,
+        replyId: Int,
+        replyDeviceId: Int?,
+        timeoutMillis: Long,
+        accepts: (Packet) -> Boolean = { true },
+    ): Packet? {
+        val entry = PendingReply(replyId, replyDeviceId, accepts, CompletableDeferred())
         check(pending.compareAndSet(null, entry)) { "Concurrent request/reply exchange" }
         try {
             send(request)
