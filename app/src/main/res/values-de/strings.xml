@@ -434,6 +434,10 @@
         <item quantity="one">%d Profil importiert</item>
         <item quantity="other">%d Profile importiert</item>
     </plurals>
+    <plurals name="profile_import_skipped">
+        <item quantity="one">%d übersprungen</item>
+        <item quantity="other">%d übersprungen</item>
+    </plurals>
     <plurals name="effect_device_count">
         <item quantity="one">auf %d Gerät</item>
         <item quantity="other">auf %d Geräten</item>

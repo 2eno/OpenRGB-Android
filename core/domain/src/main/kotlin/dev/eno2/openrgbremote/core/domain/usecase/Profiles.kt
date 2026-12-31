@@ -144,7 +144,8 @@ class DuplicateProfile(private val profiles: ProfileRepository, private val save
 }
 
 sealed interface ImportProfilesResult {
-    data class Imported(val count: Int) : ImportProfilesResult
+    /** [skipped] counts the entries of the file that were not stored. */
+    data class Imported(val count: Int, val skipped: Int = 0) : ImportProfilesResult
     data class Failed(val error: ProfileImportError) : ImportProfilesResult
 }
 
@@ -159,17 +160,17 @@ class ImportProfiles(
         // Large files take long enough to parse to freeze the UI.
         val decoded = when (val result = withContext(decodeDispatcher) { codec.decode(json) }) {
             is ProfileDecodeResult.Failure -> return ImportProfilesResult.Failed(result.error)
-            is ProfileDecodeResult.Success -> result.profiles
+            is ProfileDecodeResult.Success -> result
         }
         val taken = profiles.observeProfiles().first().map { it.name }.toMutableSet()
         var count = 0
-        for (profile in decoded) {
+        for (profile in decoded.profiles) {
             val name = DuplicateProfile.uniqueName(profile.name, taken)
             if (save(profile.copy(id = 0, name = name)) is SaveProfileResult.Saved) {
                 taken += name
                 count++
             }
         }
-        return if (count == 0) ImportProfilesResult.Failed(ProfileImportError.NO_PROFILES) else ImportProfilesResult.Imported(count)
+        return if (count == 0) ImportProfilesResult.Failed(ProfileImportError.NO_PROFILES) else ImportProfilesResult.Imported(count, decoded.skipped + decoded.profiles.size - count)
     }
 }

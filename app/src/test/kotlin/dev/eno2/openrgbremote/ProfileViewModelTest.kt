@@ -124,6 +124,22 @@ class ProfileViewModelTest {
     }
 
     @Test
+    fun `a partial import reports the skipped entries`() = runTest {
+        val vm = listViewModel()
+        val json = """
+            {"format": "openrgb-remote-profiles", "profiles": [
+                {"name": "One", "colors": ["#FF0000"]},
+                {"name": "Two", "colors": ["#00FF00"]},
+                {"name": "Three", "colors": ["#0000FF"]},
+                {"name": "Future effect", "type": "dynamic", "effect": "laser_show", "colors": ["#FF0000"]},
+                {"name": "Future type", "type": "hardware", "colors": ["#FF0000"]}
+            ]}
+        """.trimIndent()
+        vm.import(ImportFile.Content(json))
+        assertEquals(ProfilesMessage.Imported(3, skipped = 2), vm.state.value.message)
+    }
+
+    @Test
     fun `import and export problems are reported`() = runTest {
         val vm = listViewModel()
         vm.import(ImportFile.Content("no json"))

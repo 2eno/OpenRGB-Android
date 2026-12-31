@@ -115,7 +115,7 @@ class JsonProfileCodec @Inject constructor() : ProfileCodec {
                 animation = animation,
             )
         }
-        return if (profiles.isEmpty()) ProfileDecodeResult.Failure(ProfileImportError.NO_PROFILES) else ProfileDecodeResult.Success(profiles)
+        return if (profiles.isEmpty()) ProfileDecodeResult.Failure(ProfileImportError.NO_PROFILES) else ProfileDecodeResult.Success(profiles, skipped = file.profiles.size - profiles.size)
     }
 
     companion object {

@@ -63,6 +63,29 @@ class JsonProfileCodecTest {
     }
 
     @Test
+    fun `skipped entries are counted`() {
+        val json = """
+            {"format": "openrgb-remote-profiles", "profiles": [
+                {"name": "One", "colors": ["#FF0000"]},
+                {"name": "Two", "colors": ["#00FF00"]},
+                {"name": "Three", "colors": ["#0000FF"]},
+                {"name": "Future effect", "type": "dynamic", "effect": "laser_show", "colors": ["#FF0000"]},
+                {"name": "Future type", "type": "hardware", "colors": ["#FF0000"]}
+            ]}
+        """.trimIndent()
+        val result = assertIs<ProfileDecodeResult.Success>(codec.decode(json))
+        assertEquals(3, result.profiles.size)
+        assertEquals(2, result.skipped)
+        assertEquals(0, assertIs<ProfileDecodeResult.Success>(codec.decode(codec.encode(result.profiles))).skipped)
+    }
+
+    @Test
+    fun `a file without any usable entry is rejected`() {
+        val json = """{"format": "openrgb-remote-profiles", "profiles": [{"name": "Future", "type": "hardware", "colors": ["#FF0000"]}]}"""
+        assertEquals(ProfileImportError.NO_PROFILES, error(json))
+    }
+
+    @Test
     fun `signed color entries are skipped on import`() {
         val json = """
             {"format": "openrgb-remote-profiles", "profiles": [

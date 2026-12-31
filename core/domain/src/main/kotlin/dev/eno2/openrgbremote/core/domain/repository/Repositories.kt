@@ -147,7 +147,8 @@ interface ProfileCodec {
 }
 
 sealed interface ProfileDecodeResult {
-    data class Success(val profiles: List<Profile>) : ProfileDecodeResult
+    /** [skipped] counts the entries of the file that are not in [profiles] because they cannot be used. */
+    data class Success(val profiles: List<Profile>, val skipped: Int = 0) : ProfileDecodeResult
     data class Failure(val error: ProfileImportError) : ProfileDecodeResult
 }
 
